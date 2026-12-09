@@ -63,7 +63,9 @@ function fixture(overrides = {}) {
     const names = ['finishChapter', 'evaluateDirector', 'endInterludeNow', 'switchMode', 'rememberChapter',
         'rememberInterlude', 'archiveFinishedEpic', 'rememberRetiredEpic', 'epicIsArchived', 'ensureClosingChapter',
         'generateEpic', 'applyEpic', 'antiRepeatBlock', 'buildUserPrompt', 'chaptersPerEpic', 'renderSetTab',
-        'markGenerated', 'markBeatTurn', 'blockedByCooldown'];
+        'markGenerated', 'markBeatTurn', 'blockedByCooldown',
+        // ★ 0.51.0：evaluateDirector 的落拍现在走 landMainBeat（普通换拍与「细分演完」共用）
+        'landMainBeat'];
     vm.runInContext('let evaluating = false, closingChapterTask = null;\n' + names.map(functionSource).join('\n'), context);
     return { context, s, main, epic, calls, notices, cancelled,
         switchChat: () => { scope = 'other'; }, generation: ok => { generated = ok; } };
@@ -264,4 +266,39 @@ test('turning outline strengthening off preserves the existing landing path', as
     await h.context.evaluateDirector();
     assert.equal(h.main[KEY_BEAT], 3);
     assert.equal(h.s.run.outlineHold, '');
+});
+
+// ★ 0.51.0：细分（一拍拆成几格）—— 「本拍已落」先落在格里，最后一格落了才推进父拍。
+function withSubdiv(h, current = 1, items = ['甲', '乙', '丙']) {
+    h.main[model.SUBDIV] = {
+        [model.SD.beat]: h.main[KEY_BEAT],
+        [model.SD.title]: '试探',
+        [model.SD.items]: items,
+        [model.SD.current]: current,
+    };
+    h.context.landingReportedByReply = () => true;
+    h.s.run.beatAt = 9;
+    return h;
+}
+
+test('细分：一格落地只推进格号，父拍不动', async () => {
+    const h = withSubdiv(fixture({ autoBeat: true }), 1);
+    await h.context.evaluateDirector();
+    assert.equal(h.main[model.SUBDIV][model.SD.current], 2, '格号进到第 2 格');
+    assert.equal(h.main[KEY_BEAT], 2, '父拍还是第 2 拍');
+    assert.equal(h.main[KEY_BEAT_DONE], false);
+});
+
+test('细分：最后一格落地 → 父拍推进，细分摘掉', async () => {
+    const h = withSubdiv(fixture({ autoBeat: true }), 3);
+    await h.context.evaluateDirector();
+    assert.equal(h.main[KEY_BEAT], 3, '细分演完，这一拍照常算落地');
+    assert.ok(h.main[model.SUBDIV] === null || h.main[model.SUBDIV] === undefined, '细分被摘掉');
+});
+
+test('细分：挂的拍不是当前拍 → 当作普通落拍（不认旧细分）', async () => {
+    const h = withSubdiv(fixture({ autoBeat: true }), 1);
+    h.main[model.SUBDIV][model.SD.beat] = 1;   // 挂第 1 拍，但当前是第 2 拍
+    await h.context.evaluateDirector();
+    assert.equal(h.main[KEY_BEAT], 3, '普通路径：父拍直接推进');
 });

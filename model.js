@@ -383,7 +383,9 @@ export function userAskText(raw, kind = 'epic') {
         // ★ 0.50.0：'interlude' 是**间章**（与主线互斥的那一幕），不是「插曲」——
         //   两者原来共用一句「这段插曲」，间章弹窗里的要求会被说成插曲，模型也跟着理解错。
         : kind === 'interlude' ? '这段间章'
-          : '这一章';
+          // ★ 0.51.0：细分 = 把「这一拍」拆成几格
+          : kind === 'subdiv' ? '这一拍的细分'
+            : '这一章';
   return `用户对${what}的要求与倾向（**优先满足**，与下面其它规则冲突时以它为准）：\n${ask}`;
 }
 
@@ -413,7 +415,9 @@ export function critiqueText(raw, kind = 'epic') {
       : kind === 'side' ? '上一段插曲'
         // ★ 0.50.0：见 userAskText 里同一条说明 —— 间章要说「上一段间章」。
         : kind === 'interlude' ? '上一段间章'
-          : '这一章的主线（拍列表）';
+          // ★ 0.51.0：细分批的是「这一拍的上一版分镜」
+          : kind === 'subdiv' ? '这一拍的上一版细分'
+            : '这一章的主线（拍列表）';
   return `=== 用户对上一版${what}的**朱批**（新的一版必须照它改，不要只是换个说法）===\n${text}`;
 }
 
@@ -937,6 +941,8 @@ export function emptyMain() {
     [KEY_REVIEW_NOTE]: '',
     [MAIN_STARTED]: '',
     [MAIN_ENDED]: '',
+    // ★ 0.51.0：换篇章 / 清空主线时把细分一起带走（它挂的是旧那一拍）。
+    [SUBDIV]: null,
   };
 }
 
@@ -2516,4 +2522,144 @@ export function transportErrorOf(error) {
   if (!text) return '';
   const hit = text.match(/network request failed|failed to fetch|fetch failed|networkerror|econn[a-z]*|etimedout|timed?\s*out|socket hang ?up|connection (reset|closed|refused)|broken pipe|dns|undici/i);
   return hit ? hit[0] : '';
+}
+
+
+// ────────────────────────────────────────────────────────────────────────────
+// 拍内细分（0.51.0）
+// ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * ★ 0.51.0（用户提的）：**一拍写不完，就把它细分**。
+ *
+ * 需求原话：「一般一个节拍一层楼，但有时候某个节拍一层楼写不完、或者那样写不够细腻。
+ * 想给某个节拍做一个细分，拓展它、让它写得更细腻，细分走完还能接上原本的节拍。」
+ *
+ * 所以细分 = **挂在当前这一拍下面的几格**，不是另一条线（也不是间章）：
+ *   · 拍表一个字不改 —— 还是那 6 拍，只是第 3 拍内部多了 4 格；
+ *   · 插件照旧只注入「本轮这一格」，模型照旧回报 `本拍已落`；
+ *   · 插件把「落了」记在**格子**上：还有下一格就推进格号，最后一格落了才把这一拍算落地、
+ *     回到本章的下一拍 —— 这就是「细分走完还能接上原本的节拍」。
+ */
+export const SUBDIV = '细分';
+export const SD = {
+  /** 挂在第几拍（只有等于 `主线.当前拍` 时才生效）。 */
+  beat: '拍',
+  title: '标题',
+  /** 细分成几格：一条 = 一格 = 一层楼。 */
+  items: '格',
+  /** 正在演第几格（1 起）。 */
+  current: '当前',
+};
+
+/** 读这一章的细分；结构不对 / 没有 → null。 */
+export function subdivOf(main) {
+  const raw = main?.[SUBDIV];
+  if (!isPlainObject(raw)) return null;
+  const itemsRaw = Array.isArray(raw[SD.items]) ? raw[SD.items] : [];
+  const items = itemsRaw.map((item) => String(unwrap(item) ?? '').trim()).filter(Boolean);
+  if (!items.length) return null;
+  return {
+    beat: Math.max(1, Math.round(toNumber(raw[SD.beat], 1))),
+    title: String(unwrap(raw[SD.title]) ?? '').trim(),
+    items,
+    current: Math.max(1, Math.round(toNumber(raw[SD.current], 1))),
+  };
+}
+
+/**
+ * 细分**此刻是否生效**：挂的那一拍正好是当前拍才算。
+ * 手动换拍 / 换章 / 重新排拍之后，旧细分自动失效（不必额外清理，读的时候就不认了）。
+ */
+export function subdivActive(main) {
+  const sd = subdivOf(main);
+  if (!sd) return null;
+  return sd.beat === currentBeat(main) ? sd : null;
+}
+
+/** 这一格落了之后的下一步：还有下一格 → 推进；已经是最后一格 → `finished: true`。 */
+export function subdivAdvance(sd) {
+  if (!sd || !Array.isArray(sd.items) || !sd.items.length) return null;
+  const k = Math.min(sd.items.length, Math.max(1, Math.round(toNumber(sd.current, 1))));
+  if (k < sd.items.length) return { ...sd, current: k + 1, finished: false };
+  return { ...sd, current: sd.items.length, finished: true };
+}
+
+/**
+ * 解析神谕给的 `<StorySubBeats>` 区块。
+ *
+ * 格式（与其它设计任务一致：标题 + 编号条）：
+ * ```
+ * <StorySubBeats>
+ * 标题: 〔这一拍的细分标题〕
+ * 1. 〔第一格：一层楼能演完的一个小步〕
+ * 2. 〔第二格〕
+ * </StorySubBeats>
+ * ```
+ */
+export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
+  const text = String(block ?? '').replace(/\r/g, '').trim();
+  if (!text) return null;
+  const titleMatch = text.match(/^\s*标题\s*[:：]\s*(.+)$/m);
+  const title = titleMatch ? String(titleMatch[1]).trim() : '';
+  // 去掉「标题:」那一行再拆编号条（留着它 splitBeats 也可能当成一条）
+  const body = text
+    .split('\n')
+    .filter((line) => !/^\s*标题\s*[:：]/.test(line))
+    .join('\n');
+  const cap = Math.max(1, Math.min(8, Math.round(toNumber(limit, 6))));
+  const items = splitBeats(body).slice(0, cap);
+  if (!items.length) return null;
+  return {
+    [SD.beat]: Math.max(1, Math.round(toNumber(beat, 1))),
+    [SD.title]: title,
+    [SD.items]: items,
+    [SD.current]: 1,
+  };
+}
+
+/**
+ * 细分时给正文的注入块（**替换** renderMainSection，而不是叠在它后面）：
+ * 后面没轮到的格一律不注入 —— 与主线「只给 ▶ 那一拍」同一条纪律（防编排泄漏）。
+ */
+export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItems = 8 } = {}) {
+  // 两种形状都接：`subdivOf` / `subdivActive` 给的是归一化对象（beat/title/items/current），
+  // 存档里那份用的是中文字段名（见 SD）。这里统一成前者，调用方不用记两套键。
+  const sd = rawSd && Array.isArray(rawSd.items) ? rawSd : subdivOf({ [SUBDIV]: rawSd });
+  if (!sd) return { lines: [], beat: 0, total: 0, count: 0, current: 0 };
+  const lines = [];
+  const title = String(unwrap(main?.[MAIN_TITLE]) ?? '').trim();
+  const arc = String(unwrap(main?.[MAIN_ARC]) ?? '').trim();
+  const goal = String(unwrap(main?.[MAIN_GOAL]) ?? '').trim();
+  const beats = beatsOf(main);
+  const total = beats.length;
+  const beatNo = Math.max(1, Math.round(toNumber(sd.beat, 1)));
+  const parent = String(beats[beatNo - 1] ?? '').trim();
+  const items = (Array.isArray(sd.items) ? sd.items : []).slice(0, Math.max(1, maxItems));
+  const count = items.length;
+  const current = Math.min(count, Math.max(1, Math.round(toNumber(sd.current, 1))));
+
+  lines.push('【主线 · 这一拍正在细分】');
+  if (title || arc) lines.push(`本章：${[arc, title].filter(Boolean).join(' · ')}　（第 ${beatNo} 拍 / 共 ${total} 拍）`);
+  if (goal) lines.push(`章目标（整章走完才算，本轮的格不等于章目标）：${goal}`);
+  if (parent) lines.push(`这一拍要达成的事：${parent}`);
+  lines.push('细分**不是另一条线**：只是把这一拍拆成几格写细；格演完就回到本章的下一拍，回来之后照原来的拍表走。');
+  lines.push(`<${CURRENT_BEAT_TAG}>本轮演这一拍的第 ${current} 格（共 ${count} 格）：`);
+  lines.push(`　▶ ${current}. ${items[current - 1]}</${CURRENT_BEAT_TAG}>`);
+  if (current > 1) lines.push(`前面 ${current - 1} 格已经演过了（**不要重演**；它们造成的局面是既成事实）。`);
+  lines.push(`⚠ **后面那 ${Math.max(0, count - current)} 格还没到，不要抢演** —— 一格演完就照下面写回报。`);
+  lines.push(
+    '　**一格不是一条回复的任务清单，可以跨多轮展开。** 本轮先承接 {{user}} 最新的言行，只推进这一格里的一小步；不要把交锋与结果一次包办。',
+    '　**给回应留位置**：NPC 提问、试探、提出条件或向 {{user}} 发起行动时，在有实质回应空间的位置收笔；不要替他默认答应、拒绝或沉默。',
+    '　落地方式：把这一格写成**场里真的发生了什么** —— 谁做了什么、谁说了什么、局面变成了什么样。',
+    '　**不要复读**：已经写过的对话、比喻、动作不要换几个词再写一遍。',
+  );
+  if (banUserAction) {
+    lines.push('　**不要替 {{user}} 说话、做事、下决定**，也不要写「等他…之后再…」把剧情挂在他的反应上；把局面摆到他面前。');
+  }
+  lines.push('落拍回报（写进变量；**只在这一格真的写进正文之后写**）：');
+  lines.push(`　· 这一格真的发生了 → \`_.set('${PATH.main}.${KEY_BEAT_DONE}', true)\``);
+  lines.push(`　　（**不要**自己去改 \`${KEY_BEAT}\`，也**不要**写「${SUBDIV}」里的任何字段：格号由插件推进）`);
+  if (count > 1) lines.push(`　· 这是第 ${current}/${count} 格：**最后一格**落了之后，这一拍照常算落地，插件会接着推进本章的下一拍。`);
+  return { lines, beat: beatNo, total, count, current };
 }

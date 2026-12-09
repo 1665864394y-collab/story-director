@@ -49,6 +49,8 @@ import {
     nextId, takenTitles, completedMainTitles,
     renderMainSection, renderThreadsSection, renderInterludeSection, renderContractSection, renderInjectionHeader,
     renderInterludeChapterSection, renderStoryLog, stripScriptChunks, transportErrorOf,
+    // ★ 0.51.0：一拍写不完就细分（见 model.js 里 SUBDIV 那段说明）
+    SUBDIV, SD, subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection,
     chapterFromBlock, threadFromBlock, interludeFromBlock, interludeChapterFromBlock,
     applyNsCommands, extractNsCommands, landingOpsInReply, storyBlockFailure, recognizedFieldNames,
     worldbookDigest, setInterludeWritesAllowed, beatOrderSkipsRead,
@@ -63,7 +65,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.50.0';
+const VERSION = '0.51.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -344,6 +346,14 @@ const DEFAULT = {
      *   （一章 ≈ 拍数条回复；以前 4 拍 × 硬等 3 轮 = 12 条，其中大半是白等）。
      */
     beatTarget: 6,
+    /**
+     * ★ 0.51.0：一拍写不完时，**把它拆成几格**（细分）。
+     *
+     * 用户提的：「一般一个节拍一层楼，但某个节拍一层楼写不完、或者写不细 ——
+     * 想给某个节拍再做一个细分，拓展它，细分走完还能接上原本的节拍。」
+     * 这里是「默认几格」；弹窗里可以每次另选。上限与拍数同源（一格也是给人演的）。
+     */
+    subdivCount: 3,
     /**
      * 一个**篇章**（一部完整的大故事）由几章组成。
      * 篇章的章表就是这个长度；写满这些章，这一部就收尾、换新的一部。
@@ -1893,7 +1903,12 @@ function buildInjection(live = null) {
             const chapter = interludeChapterOf(root);
             mainLines = renderInterludeChapterSection(chapter, { maxBeats: BEAT_MAX, banUserAction: ban }).lines;
         } else if (hasMain) {
-            mainLines = renderMainSection(main, {
+            // ★ 0.51.0：这一拍被细分了 → **换成细分块**（不是叠在主线块后面）。
+            //   叠着会同时摆出「整拍」和「这一格」两套落拍说明，模型两边都照抄。
+            const subdiv = subdivActive(main);
+            mainLines = subdiv
+                ? renderSubdivSection(main, subdiv, { banUserAction: ban }).lines
+                : renderMainSection(main, {
                 maxBeats: BEAT_MAX, root, banUserAction: ban, focusStale: s.run.focusStale,
                 landedHold: s.run?.landedHold || '',
                 strengthenOutline: s.strengthenOutline === true,
@@ -1973,6 +1988,16 @@ function currentBeatLine() {
         }
         const main = mainOf(root);
         const beats = beatsOf(main);
+        // ★ 0.51.0：这一拍正在细分时，契约里要给的是**这一格**（不是整拍），
+        //   否则额外变量模型只会按「这一拍」盖章，格号永远推不动。
+        const subdiv = subdivActive(main);
+        if (subdiv) {
+            const k = Math.min(subdiv.items.length, Math.max(1, Math.round(toNumber(subdiv.current, 1))));
+            const item = String(subdiv.items[k - 1] ?? '').trim();
+            const parent = String(unwrap(beats[subdiv.beat - 1]) ?? '').trim();
+            return `第 ${subdiv.beat} 拍（细分中）· 第 ${k}/${subdiv.items.length} 格：${item}`
+                + (parent ? `（这一拍要达成的事：${parent}）` : '');
+        }
         const n = Math.max(1, Math.round(toNumber(currentBeat(main), 1)));
         const text = String(unwrap(beats[n - 1]) ?? '').trim();
         return text ? `第 ${n} 拍 / 共 ${beats.length} 拍：${text}` : '';
@@ -2468,6 +2493,8 @@ function pinnedAskText(task) {
     if (task === 'side') return String(s.run.interludePin || '').trim();
     // ★ 0.50.0：间章单独一份钉子（跟这一段间章走，见 syncGapPin）。
     if (task === 'interlude') { syncGapPin(); return String(s.run.gapPin || '').trim(); }
+    // ★ 0.51.0：细分是「这一拍」的一次性拆解 —— 没有钉住的要求（钉子按章走，与它无关）。
+    if (task === 'subdiv') return '';
     syncChapterPin();
     return String(s.run.chapterPin || '').trim();
 }
@@ -2776,6 +2803,66 @@ const DESIGN_SIDE = [
     '- **开销要小**：只写一个落点，一两拍就收，不要写成第二个主线；接不上了就写「已收尾」，别硬凑。',
     '',
 ];
+
+/**
+ * ★ 0.51.0：**把某一拍拆成几格**（细分）的设计提示词。
+ *
+ * 为什么要它：一拍一层楼时，遇到「这一拍内容多 / 想写细」就只能硬塞在一层里，
+ * 结果要么赶、要么糊。细分的任务**不是重写剧情**，只是把「这一步」拆成几个回合，
+ * 让叙事者一层写一个回合。所以第一条硬要求就是「这一拍的目标一个字都不许改」。
+ */
+function buildSubdivSystemPrompt({ rejected = null } = {}) {
+    const s = settings();
+    const root = rootOf();
+    const main = mainOf(root);
+    const beats = beatsOf(main);
+    const beat = currentBeat(main);
+    const target = String(unwrap(beats[beat - 1]) ?? '').trim();
+    const anchor = currentAnchor(main);
+    const title = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
+    const goal = String(unwrap(main[MAIN_GOAL]) ?? '').trim();
+    const budget = Math.max(2, Math.min(6, Math.round(toNumber(s.subdivCount, 3))));
+    const intensity = INTENSITIES[s.intensity] || INTENSITIES.normal;
+
+    const lines = [
+        '你是「故事导演」的**分镜设计师**，为一个正在进行的角色扮演服务。',
+        '你的唯一任务：把**这一拍**拆成几格（每格 = 一层楼 / 一条回复的量），让这一步能写得细腻、不赶。',
+        '规则优先级：用户在本插件里明确提出来的要求（优先满足）> 本提示词里的设计规则 > 角色卡自带设定（只作可选参考）；卡与世界书里已有的设定是**既成事实**，只能沿用、不能改写。',
+        '你不写正文，只交一份给叙事者照做的分镜表。',
+        '',
+        ...COMMON_RULES,
+        '',
+        `现场：这一章${title ? `《${title}》` : ''}${goal ? `（章目标：${goal}）` : ''}，共 ${beats.length} 拍，正在演**第 ${beat} 拍**。`,
+        target ? `**这一拍要达成的事（不许改）**：${target}` : '',
+        anchor ? `这一拍的剧情锚点（新的一版要与它一致）：${anchor}` : '',
+        '',
+        '硬要求：',
+        '- **只拆这一拍，目标一个字都不许改**：你不是重写剧情，只是把这一步拆细成几个回合。',
+        '- **不许越过这一拍**：不要提前演后面的拍，也不要在细分里就把章目标收掉 —— 细分演完，这一拍就算落了。',
+        '- **每格必须有一件真的发生的事**：谁做了什么、谁说了什么、局面变成了什么样。',
+        '  ❌ 「她想了想，决定明天再说」这种没有局面的空格不要；✅ 「账房把账本推过来，指着一行对不上」。',
+        '- **格与格要咬住**：前一格的结果是后一格的起点（因为 A 所以 B），不要写成几个平行的小片段。',
+        '- **一格 = 一个场面里的一个回合**：不要在一格里写完三个场面；该给 {{user}} 回应的地方留出来。',
+        '- **形状别重复**：不要把每一格都写成「有人来传话 → 他照做」。',
+        `- 一共 ${budget} 格左右（宁少勿多，2~${budget}），按演出顺序排列。`,
+        `- 整体节奏：${intensity.label}。`,
+    ];
+    if (rejected?.note) lines.push('', `⚠ 正文模型上一轮报了问题：${rejected.note}`);
+    lines.push(
+        '',
+        '按下面格式输出，标签原样照写，且**只输出一个区块**：',
+        '',
+        '<StorySubBeats>',
+        '标题: 〔这一步在干什么，一句话〕',
+        '1. 〔第一格内容：一层楼能演完的一个回合〕',
+        '2. 〔第二格内容〕',
+        '3. 〔第三格内容；按实际数量继续或删减编号项〕',
+        '</StorySubBeats>',
+        '',
+        ...DESIGN_BOTH,
+    );
+    return lines.join('\n');
+}
 
 function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaining = 0, keep = 0, evolution = '' } = {}) {
     const s = settings();
@@ -3266,6 +3353,8 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
         thread: '请按上面的格式输出一个 <StoryThreads> 区块。',
         interlude: '请按上面的格式输出一个 <StoryInterludeChapter> 区块。',
         side: '请按上面的格式输出一个 <StoryInterlude> 区块。',
+        // ★ 0.51.0：一拍细化成几格
+        subdiv: '请按上面的格式输出一个 <StorySubBeats> 区块。',
         epic: '请按上面的格式输出一个 <StoryEpic> 区块。',
     }[task] || '';
     if (tail) blocks.push(tail);
@@ -3648,7 +3737,9 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
     const builtin = ephemeralSystem || (task === 'thread' ? buildThreadSystemPrompt()
         : task === 'side' ? buildInterludeSystemPrompt()
             : task === 'interlude' ? buildInterludeChapterSystemPrompt({ rejected })
-                : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))) }));
+                // ★ 0.51.0：把某一拍拆成几格（写细一点）
+                : task === 'subdiv' ? buildSubdivSystemPrompt({ rejected })
+                    : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))) }));
     const system = configuredSystemPrompt(builtin, { task, regenerate, rejected, keep, remaining, epicMode: taskOpts.epicMode });
     if (!current()) return ORACLE_CANCELLED;
     lastRequestChars = String(system).length + String(user).length;
@@ -3800,6 +3891,8 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
         [KEY_REVIEW_NOTE]: '',
         [MAIN_STARTED]: played > 0 ? (String(unwrap(previous[MAIN_STARTED]) ?? '') || new Date().toISOString()) : new Date().toISOString(),
         [MAIN_ENDED]: '',
+        // ★ 0.51.0：换章 / 重排拍 → 旧细分一定作废（它挂的那一拍已经不是那一拍了）。
+        [SUBDIV]: null,
     };
     await patchMain(fields, { live });
     const rt = s.run;
@@ -3936,6 +4029,66 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
         // ★ 0.50.0：这一次生成结束了（成功时 applyInterludeChapter 已经把 gapPinFor 绑到新标题）。
         //   失败 / 中断时也要落这个旗，否则「等生成」会一直挂着，钉子永远不按标题自动失效。
         if (settings().run.gapPinPending) { settings().run.gapPinPending = false; save(); }
+        endGenerate(generateToken);
+        if (panel && !panel.hidden) render();
+    }
+}
+
+/**
+ * ★ 0.51.0：生成「这一拍的细分」—— 把**当前这一拍**拆成几格，写细一点。
+ *
+ * 与其它生成器的区别：它**不动拍表**，只往 `主线.细分` 里塞一份分镜；
+ * 演完最后一格，插件把这一拍照常算落地，回到原来的拍表（见 landMainBeat）。
+ */
+async function generateSubdiv({ quiet = true, userText = '', force = false, critique = '' } = {}) {
+    if (!mvu()?.getMvuData) {
+        if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
+        return false;
+    }
+    const main = mainState();
+    const beats = beatsOf(main);
+    const beat = currentBeat(main);
+    if (!beats.length || beat > beats.length) {
+        if (!quiet) toast('还没有可细分的拍 —— 先开篇、开章，或者用「设计下一章」。', 'warning');
+        return false;
+    }
+    const key = `subdiv:${chatKey()}`;
+    if (!force && isBackingOff(key)) return false;
+    const generateToken = beginGenerate('细分', { quiet });
+    if (!generateToken) return false;
+    if (quiet) toast('正在请故事神谕把这一拍拆细…');
+    const origin = chatKey();
+    try {
+        const raw = await askOracle({ task: 'subdiv', quiet, userText, taskOpts: { critique } });
+        if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
+        if (raw === null) { markFailed(key); return false; }
+        if (origin && chatKey() !== origin) {
+            console.info('[故事导演] 生成期间切换了聊天，这份细分（属于旧聊天）没有落盘。');
+            return false;
+        }
+        const blocks = parseBlocks(raw, 'StorySubBeats');
+        const limit = Math.max(2, Math.min(6, Math.round(toNumber(settings().subdivCount, 3))));
+        const subdiv = blocks.length ? subdivFromBlock(blocks[blocks.length - 1], { beat, limit }) : null;
+        if (!subdiv) {
+            reportBlockFailure('StorySubBeats', raw);
+            markFailed(key);
+            return false;
+        }
+        clearFailed(key);
+        await patchMain({ [SUBDIV]: subdiv });
+        syncMainInjection();
+        if (!panel?.hidden) render();
+        const count = Array.isArray(subdiv[SD.items]) ? subdiv[SD.items].length : 0;
+        const name = String(subdiv[SD.title] ?? '').trim();
+        toast(`第 ${beat} 拍已拆成 ${count} 格${name ? `「${name}」` : ''} —— 每演完一格照常写回报，走完就回主线。`, 'success');
+        return true;
+    } catch (error) {
+        console.debug('[故事导演] 生成细分失败', error);
+        const failure = noteGenerateFailure(error);
+        toast(failureToastText(failure), failure.kind === 'other' ? 'error' : 'warning');
+        markFailedFromError(key, error);
+        return false;
+    } finally {
         endGenerate(generateToken);
         if (panel && !panel.hidden) render();
     }
@@ -4172,6 +4325,75 @@ async function openInterludeDialog({ regenerate = true } = {}) {
         force: true,
         userText: userAskText(ask, 'interlude'),
         critique: critiqueText(critique, 'interlude'),
+    });
+    return true;
+}
+
+/**
+ * ★ 0.51.0（用户提的）：「细分这一拍」的弹窗 —— 跟篇章 / 主线 / 支线 / 间章同款：
+ * **要求**（这次要怎么写细）+ **朱批**（上一版细分哪里不行）+ **几格**。
+ *
+ * 与其它弹窗的差别：细分没有「钉住」—— 它是一次性的分镜，钉子按「章」走，与它无关。
+ *
+ * @returns {Promise<boolean>} true = 已发起生成；false = 取消
+ */
+async function openSubdivDialog({ regenerate = false } = {}) {
+    const s = settings();
+    const main = mainState();
+    const beats = beatsOf(main);
+    const beat = currentBeat(main);
+    const target = beat <= beats.length ? String(unwrap(beats[beat - 1]) ?? '').trim() : '';
+    const existing = subdivActive(main);
+    const count = Math.max(2, Math.min(6, Math.round(toNumber(s.subdivCount, 3))));
+    const body = document.createElement('div');
+    body.className = 'sd-subdiv-form';
+    body.innerHTML = `
+        <p class="sd-dialog-note">
+            <b>细分 = 把「这一拍」拆成几格</b>，一层楼演一格 —— 只为写细，不改剧情。
+            格走完，这一拍照常算落地，主线回到原来的拍表接着演。
+        </p>
+        ${target ? `<p class="sd-dialog-pin">🎬 <b>第 ${beat} 拍</b>要达成的事（细分不会改它）：<br>${esc(target)}</p>` : ''}
+        ${existing ? `<p class="sd-dialog-pin">📐 这一拍已经拆成 ${existing.items.length} 格，正在演第 ${Math.min(existing.current, existing.items.length)} 格；重新细分会把格号回到 1。</p>` : ''}
+        <label class="sd-dialog-field">
+            <span>你对这次细分的要求 / 倾向<b>（留空 = 让它自己按当前处境拆）</b></span>
+            <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 我要慢慢来：先写试探，再写摊牌&#10;· 每一格都要有对方的一个动作，别全是心理活动&#10;· 别在细分里把这一拍的底牌全掀了&#10;· 最后一格留个钩子，但别解释"></textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>朱批 —— 上一版细分<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
+            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 三格都在原地打转，没有往前推&#10;· 第一格就把事办完了，后面两格是硬凑&#10;· 跟这一拍没关系，写成了另一条线"></textarea>
+        </label>
+        <label class="sd-dialog-field"><span>拆成几格（2~6）</span>
+            <input data-field="count" type="number" min="2" max="6" step="1" value="${esc(String(count))}">
+        </label>
+        <p class="sd-dialog-hint">${regenerate ? '本次是<b>重新细分这一拍</b>' : '本次是<b>细分这一拍</b>'}　·　不想拆了就用面板上的「结束细分（回主线）」。<br>
+        ${CRITIQUE_HINT}</p>
+    `;
+
+    const picked = await storyDialog({
+        title: regenerate ? '重新细分这一拍' : '细分这一拍',
+        body,
+        actions: [
+            { label: '取消', result: null, kind: 'cancel' },
+            { label: '留空，让它自己拆', result: { go: true, ask: '' } },
+            { label: '按这些要求拆分（只这一次）', result: { go: true, submit: true }, kind: 'ok', emit: true },
+        ],
+    });
+
+    if (!picked) return false;                      // 取消 / Esc / 点遮罩
+    if (!picked.go) return false;
+
+    const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const critique = String(picked.fields?.critique || '').trim();
+    if (picked.fields && picked.fields.count !== undefined) {
+        const n = Math.max(2, Math.min(6, Math.round(toNumber(picked.fields.count, count))));
+        if (n !== s.subdivCount) { s.subdivCount = n; save(); }
+    }
+
+    void generateSubdiv({
+        quiet: false,
+        force: true,
+        userText: userAskText(ask, 'subdiv'),
+        critique: critiqueText(critique, 'subdiv'),
     });
     return true;
 }
@@ -4771,6 +4993,36 @@ function noteAttempt(ok, error) {
 }
 
 /**
+ * ★ 0.51.0：把「这一拍落地 → 推进到下一拍」抽成一处 —— 普通换拍与「细分演完」共用。
+ *
+ * 抽出来的理由：细分走完那一步必须和普通落拍**一模一样**（时钟、focusBeat、清提醒、
+ * 写盘、提示、重渲染）。复写一遍早晚会漏一处，而漏哪一处都会变成「拍号不动 / 提醒不消」。
+ */
+async function landMainBeat({ live = null, count = 0, total = 0, beat = 1 } = {}) {
+    const rt = settings().run;
+    const focus = Math.max(1, Math.round(toNumber(rt.focusBeat, 0)) || beat);
+    const next = Math.min(total + 1, Math.max(beat, focus + 1));
+    rt.focusBeat = next;
+    markBeatTurn(rt, count);
+    rt.focusBeatSince = count;          // 换拍了：同一拍的「连着演了几轮」重新计时
+    rt.focusStale = '';
+    rt.landedHold = '';                 // 换拍了 → 上一条「已落等换拍」的回执作废
+    rt.outlineReceipt = null;
+    rt.outlineHold = '';
+    rt.setupNote = '';                  // 这一拍落了 → 之前按着它的铺垫要求完成使命
+    rt.beatNote = '';
+    save();
+    // 细分一定要跟着摘掉：它挂的是**上一拍**，留着只会在下一拍被判 stale。
+    await patchMain({ [KEY_BEAT]: next, [KEY_BEAT_DONE]: false, [SUBDIV]: null }, { live });
+    toast(next > total
+        ? `第 ${Math.min(focus, total)} 拍已落地，本章拍已演完。`
+        : `第 ${Math.min(focus, next - 1)} 拍已落地，进入第 ${next} 拍。`, 'success');
+    syncMainInjection();
+    if (!panel?.hidden) render();
+    return next;
+}
+
+/**
  * 导演心跳：每次「MVU 处理完这一楼」以及每条新回复之后跑一次。
  *
  * 决策顺序（全部满足才动手，宁可少动不要乱动）：
@@ -5089,24 +5341,34 @@ async function evaluateDirector({ live = null, reply } = {}) {
         if (s.autoBeat && beat <= total && mainLanded) {
             const at = Math.round(toNumber(rt.beatAt, 0));
             if (!at || count - at >= minReplies) {
-                const focus = Math.max(1, Math.round(toNumber(rt.focusBeat, 0)) || beat);
-                const next = Math.min(total + 1, Math.max(beat, focus + 1));
-                rt.focusBeat = next;
-                markBeatTurn(rt, count);
-                rt.focusBeatSince = count;          // 换拍了：同一拍的「连着演了几轮」重新计时
-                rt.focusStale = '';
-                rt.landedHold = '';                 // 换拍了 → 上一条「已落等换拍」的回执作废
-                rt.outlineReceipt = null;
-                rt.outlineHold = '';
-                rt.setupNote = '';                  // 这一拍落了 → 之前按着它的铺垫要求完成使命
-                rt.beatNote = '';
-                save();
-                await patchMain({ [KEY_BEAT]: next, [KEY_BEAT_DONE]: false }, { live });
-                toast(next > total
-                    ? `第 ${Math.min(focus, total)} 拍已落地，本章拍已演完。`
-                    : `第 ${Math.min(focus, next - 1)} 拍已落地，进入第 ${next} 拍。`, 'success');
-                syncMainInjection();
-                if (!panel?.hidden) render();
+                // ★ 0.51.0：这一拍正在细分 → 「本拍已落」先记在**格子**上；
+                //   最后一格落了才把这一拍算落地（这就是「细分走完还能接上原本的节拍」）。
+                const subdiv = subdivActive(main);
+                if (subdiv) {
+                    const nextSub = subdivAdvance(subdiv);
+                    if (nextSub && !nextSub.finished) {
+                        markBeatTurn(rt, count);
+                        rt.focusBeatSince = count;
+                        rt.focusStale = '';
+                        rt.landedHold = '';
+                        rt.outlineReceipt = null;
+                        rt.outlineHold = '';
+                        save();
+                        await patchMain({ [SUBDIV]: {
+                            [SD.beat]: nextSub.beat,
+                            [SD.title]: nextSub.title,
+                            [SD.items]: nextSub.items,
+                            [SD.current]: nextSub.current,
+                        } }, { live });
+                        toast(`第 ${beat} 拍的细分：第 ${nextSub.current - 1}/${nextSub.items.length} 格已落 → 第 ${nextSub.current} 格。`, 'success');
+                        syncMainInjection();
+                        if (!panel?.hidden) render();
+                        return;
+                    }
+                    // 最后一格也落了 → 这一拍照常算落地，细分摘掉（下面 landMainBeat 会一起清）
+                    toast(`第 ${beat} 拍的细分已经演完，回到本章的下一拍。`, 'success');
+                }
+                await landMainBeat({ live, count, total, beat });
             } else {
                 // ★ 0.27.12：这一拍**已经落了**，只是按刹车（minReplies > 1）还在等。
                 //   注入必须**说清这件事**：本轮写余波，不要重演；并把那句假的「还没落地」摘掉。
@@ -5825,11 +6087,21 @@ function renderNowTab() {
             return `<li class="sd-empty">还没有开篇 —— ${esc(why.text)}</li>`;
         })();
 
+    // ★ 0.51.0：这一拍被细分了 → 在拍列表下面把**格**列出来（面板是给导演看的，可以全列）
+    const subdiv = subdivActive(main);
+    const subdivNow = subdiv ? Math.min(subdiv.current, subdiv.items.length) : 0;
+    const subdivBlock = subdiv ? `
+            <p class="sd-sub">细分 · 第 ${subdiv.beat} 拍拆成 ${subdiv.items.length} 格${subdiv.title ? ` · ${esc(subdiv.title)}` : ''}</p>
+            <ul class="sd-beats sd-subdiv">${subdiv.items.map((text, index) => {
+                const mark = index + 1 < subdivNow ? '✔' : (index + 1 === subdivNow ? '▶' : '·');
+                return `<li class="sd-beat ${index + 1 === subdivNow ? 'is-now' : ''}">${esc(`${mark} 格${index + 1}. ${text}`)}</li>`;
+            }).join('')}</ul>` : '';
+
     host.innerHTML = `
         <div class="sd-card sd-card-main">
             <div class="sd-card-head">
                 <span class="sd-card-title">${mode === 'interlude' ? `间章 · ${esc(ilTitle || '一段日常')}` : esc(title || '未开篇')}</span>
-                <span class="sd-chip ${mode === 'interlude' ? 'is-busy' : ''}">${mode === 'interlude' ? '间章中' : (beats.length ? `第 ${Math.min(beat, beats.length)}/${beats.length} 拍` : '无拍')}</span>
+                <span class="sd-chip ${mode === 'interlude' ? 'is-busy' : ''}">${mode === 'interlude' ? '间章中' : (beats.length ? `第 ${Math.min(beat, beats.length)}/${beats.length} 拍${subdiv ? ` · 细分 ${subdivNow}/${subdiv.items.length}` : ''}` : '无拍')}</span>
             </div>
             ${mode === 'interlude' ? `
             ${ilScene ? `<p class="sd-sub">${esc(ilScene)}</p>` : ''}
@@ -5849,9 +6121,11 @@ function renderNowTab() {
             ${arc ? `<p class="sd-sub">${esc(arc)}</p>` : ''}
             ${goal ? `<p class="sd-line"><b>章目标</b>${esc(goal)}</p>` : ''}
             ${scope ? `<p class="sd-line sd-dim"><b>范围</b>${esc(scope)}</p>` : ''}
-            <ul class="sd-beats">${beatRows}</ul>
+            <ul class="sd-beats">${beatRows}</ul>${subdivBlock}
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-generate-chapter" title="${title ? '按当前处境重写整章的拍（拍号会回到第 1 拍）' : '按当前处境设计下一章的拍列表'}">${title ? '重新生成本章' : '设计下一章'}</button>
+                <button type="button" class="sd-btn sd-subdiv-beat" title="这一拍一层楼写不完 / 想写细：把它拆成几格，一格一层楼；走完照常回主线" ${beat <= beats.length ? '' : 'disabled'}>${subdiv ? '重新细分这一拍' : '细分这一拍'}</button>
+                ${subdiv ? `<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束细分（回主线）</button>` : ''}
                 <button type="button" class="sd-btn sd-force-open" title="跳过等待，现在就定篇章 + 开第一章">立刻开篇</button>
                 <button type="button" class="sd-btn sd-next-beat" title="正文模型忘了写「本拍已落」时，手动把它推进一拍">手动推进一拍</button>
                 <button type="button" class="sd-btn sd-prev-beat" title="这一拍演歪了 / 演早了：退回上一拍重演（拍号 -1，清掉「已落」）">退回一拍</button>
@@ -5905,6 +6179,11 @@ function renderNowTab() {
         void openChapterDialog({ regenerate: !!title });
     });
     host.querySelector('.sd-force-open')?.addEventListener('click', () => { void forceOpenStory(); });
+    // ★ 0.51.0：细分这一拍（已细分 → 重新细分）
+    host.querySelector('.sd-subdiv-beat')?.addEventListener('click', () => {
+        void openSubdivDialog({ regenerate: !!subdivActive(mainState()) });
+    });
+    host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
     host.querySelector('.sd-next-beat')?.addEventListener('click', () => {
         void manualAdvanceBeat();
     });
@@ -6526,6 +6805,8 @@ async function saveMainFromForm() {
         fields[KEY_BEAT_DONE] = false;
         fields[KEY_CHAPTER_DONE] = false;
         fields[KEY_READY] = false;
+        // ★ 0.51.0：拍表换了，细分一定作废（它拆的是旧那几拍）。
+        fields[SUBDIV] = null;
     }
     await patchMain(fields);
     if (changed) {
@@ -6552,7 +6833,32 @@ async function manualAdvanceBeat() {
     if (!beats.length) { toast('还没有拍列表。', 'warning'); return; }
     const beat = currentBeat(main);
     if (beat > beats.length) { toast('本章的拍已经全部演过了。', 'info'); return; }
-    await patchMain({ [KEY_BEAT]: beat + 1, [KEY_BEAT_DONE]: false });
+    // ★ 0.51.0：在细分里，「推进一拍」= 推进**一格**；最后一格推完，这一拍照常算落地。
+    const subdiv = subdivActive(main);
+    if (subdiv) {
+        const nextSub = subdivAdvance(subdiv);
+        if (nextSub && !nextSub.finished) {
+            await patchMain({ [SUBDIV]: {
+                [SD.beat]: nextSub.beat,
+                [SD.title]: nextSub.title,
+                [SD.items]: nextSub.items,
+                [SD.current]: nextSub.current,
+            } });
+            const rt0 = settings().run;
+            markBeatTurn(rt0);
+            rt0.focusBeatSince = aiMessageCount();
+            rt0.focusStale = '';
+            rt0.landedHold = '';
+            save();
+            syncMainInjection();
+            render();
+            toast(`第 ${beat} 拍细分：已切到第 ${nextSub.current}/${nextSub.items.length} 格。`, 'success');
+            return;
+        }
+        await landMainBeat({ count: aiMessageCount(), total: beats.length, beat });
+        return;
+    }
+    await patchMain({ [KEY_BEAT]: beat + 1, [KEY_BEAT_DONE]: false, [SUBDIV]: null });
     const rt = settings().run;
     rt.focusBeat = beat + 1;
     markBeatTurn(rt);
@@ -6564,11 +6870,23 @@ async function manualAdvanceBeat() {
     toast(`已切到第 ${beat + 1} 拍（共 ${beats.length} 拍）。`, 'success');
 }
 
+/**
+ * ★ 0.51.0：结束细分 —— 不细了，把这一拍直接算落地，回本章下一拍。
+ * （给「拆了发现不需要 / 想直接过」的情形；剩下的格丢弃。）
+ */
+async function endSubdivNow() {
+    const main = mainState();
+    if (!subdivActive(main)) { toast('现在没有在细分。', 'info'); return; }
+    const beats = beatsOf(main);
+    const beat = currentBeat(main);
+    await landMainBeat({ count: aiMessageCount(), total: beats.length, beat });
+}
+
 /** 本章收尾：把整章标成演完，等自动换章或手动点「设计下一章」。 */
 async function finishChapter() {
     const main = mainState();
     const beats = beatsOf(main);
-    await patchMain({ [KEY_BEAT]: beats.length + 1, [KEY_CHAPTER_DONE]: true, [KEY_READY]: true });
+    await patchMain({ [KEY_BEAT]: beats.length + 1, [KEY_CHAPTER_DONE]: true, [KEY_READY]: true, [SUBDIV]: null });
     const s = settings();
     s.run.outlineReceipt = null;
     s.run.outlineHold = '';
@@ -6916,13 +7234,34 @@ async function manualRewindBeat() {
     const main = mainState();
     const beats = beatsOf(main);
     if (!beats.length) { toast('还没有拍列表。', 'warning'); return; }
+    // ★ 0.51.0：在细分里，「退回一拍」= 退回**上一格**；已经在第 1 格就往回退父拍。
+    const subdiv = subdivActive(main);
+    if (subdiv && subdiv.current > 1) {
+        const back = Math.max(1, subdiv.current - 1);
+        await patchMain({ [SUBDIV]: {
+            [SD.beat]: subdiv.beat,
+            [SD.title]: subdiv.title,
+            [SD.items]: subdiv.items,
+            [SD.current]: back,
+        }, [KEY_BEAT_DONE]: false });
+        const rt0 = settings().run;
+        markBeatTurn(rt0);
+        rt0.focusBeatSince = aiMessageCount();
+        rt0.focusStale = '';
+        rt0.landedHold = '';
+        save();
+        syncMainInjection();
+        render();
+        toast(`退回第 ${back} 格（共 ${subdiv.items.length} 格）—— 这一格会重新演。`, 'success');
+        return;
+    }
     const beat = currentBeat(main);
     const target = Math.max(1, Math.min(beats.length, beat - 1));
     if (target === beat) {
         toast('已经在这一章第 1 拍了 —— 再往前就是上一章；要整章重来请用「重新生成本章」。', 'info');
         return;
     }
-    await patchMain({ [KEY_BEAT]: target, [KEY_BEAT_DONE]: false, [KEY_CHAPTER_DONE]: false, [KEY_READY]: false });
+    await patchMain({ [KEY_BEAT]: target, [KEY_BEAT_DONE]: false, [KEY_CHAPTER_DONE]: false, [KEY_READY]: false, [SUBDIV]: null });
     const rt = settings().run;
     rt.focusBeat = target;
     markBeatTurn(rt);          // 退回来之后别急着又推上去

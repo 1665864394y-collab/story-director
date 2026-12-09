@@ -536,3 +536,8 @@ dialog.sd-dialog .sd-dialog-pin {
 @media(max-width:600px){#story-director-coop-panel{inset:12px 12px auto;max-height:calc(100dvh - 24px)}#story-director-coop-panel .sdc-body{max-height:calc(100dvh - 145px);padding:12px}#story-director-coop-panel nav button{white-space:nowrap}}
 
 #story-director-panel .sd-coop-only-control { display: flex; align-items: center; gap: 8px; padding: 10px; flex-wrap: wrap; }
+
+/* ★ 0.51.0：一拍被细分时，格挂在拍列表下面（缩进 + 淡一点，避免和「拍」看成同一层） */
+#story-director-panel .sd-beats.sd-subdiv { margin-left: 14px; padding-left: 8px; border-left: 2px dashed rgba(170, 200, 250, 0.45); }
+#story-director-panel .sd-beats.sd-subdiv .sd-beat { font-size: 12px; opacity: 0.78; }
+#story-director-panel .sd-beats.sd-subdiv .sd-beat.is-now { opacity: 1; }

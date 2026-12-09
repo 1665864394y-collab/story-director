@@ -1,0 +1,103 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection,
+    SUBDIV, SD, MAIN_BEATS, MAIN_TITLE, MAIN_GOAL, KEY_BEAT,
+} from '../model.js';
+
+const mainOf = (over = {}) => ({ [MAIN_BEATS]: ['一·相遇', '二·试探', '三·摊牌'], [KEY_BEAT]: 2, ...over });
+/** 存档里那份（中文字段名，见 SD）。 */
+const storyOf = (over = {}) => ({
+    [SD.beat]: 2,
+    [SD.title]: '试探',
+    [SD.items]: ['甲·她递茶', '乙·他问起旧账', '丙·她换了话题'],
+    [SD.current]: 1,
+    ...over,
+});
+/** subdivOf / subdivActive 归一化之后的样子（renderSubdivSection 也吃这个）。 */
+const normOf = (over = {}) => ({ beat: 2, title: '试探', items: ['甲·她递茶', '乙·他问起旧账', '丙·她换了话题'], current: 1, ...over });
+
+test('subdivOf：读得出拍号 / 标题 / 格 / 当前格', () => {
+    const sd = subdivOf({ [SUBDIV]: storyOf() });
+    assert.equal(sd.beat, 2);
+    assert.equal(sd.title, '试探');
+    assert.deepEqual(sd.items, ['甲·她递茶', '乙·他问起旧账', '丙·她换了话题']);
+    assert.equal(sd.current, 1);
+});
+
+test('subdivOf：没有 / 结构不对 / 空格 → null', () => {
+    assert.equal(subdivOf({}), null);
+    assert.equal(subdivOf({ [SUBDIV]: null }), null);
+    assert.equal(subdivOf({ [SUBDIV]: { [SD.beat]: 1, [SD.items]: [] } }), null);
+    assert.equal(subdivOf({ [SUBDIV]: { [SD.beat]: 1, [SD.items]: ['  ', ''] } }), null);
+});
+
+test('subdivActive：挂的那一拍正好是当前拍才生效（手动换拍后自然失效）', () => {
+    assert.ok(subdivActive({ ...mainOf(), [SUBDIV]: storyOf() }), '第 2 拍挂第 2 拍 → 生效');
+    assert.equal(subdivActive({ ...mainOf({ [KEY_BEAT]: 3 }), [SUBDIV]: storyOf() }), null, '换成第 3 拍 → 不生效');
+    assert.equal(subdivActive({ ...mainOf(), [SUBDIV]: null }), null);
+});
+
+test('subdivAdvance：还有下一格就推进，最后一格报 finished', () => {
+    const a = subdivAdvance(subdivOf({ [SUBDIV]: storyOf({ [SD.current]: 1 }) }));
+    assert.equal(a.finished, false);
+    assert.equal(a.current, 2);
+
+    const b = subdivAdvance(subdivOf({ [SUBDIV]: storyOf({ [SD.current]: 3 }) }));
+    assert.equal(b.finished, true, '第 3 格是最后一格 → 这一拍该落地了');
+    assert.equal(b.current, 3);
+
+    // 越界也按最后一格算
+    const c = subdivAdvance(subdivOf({ [SUBDIV]: storyOf({ [SD.current]: 9 }) }));
+    assert.equal(c.finished, true);
+});
+
+test('subdivFromBlock：解析标题 + 编号条，并夹到上限', () => {
+    const block = `标题: 试探与旧账
+1. 她把茶推过来，先问了一句闲话
+2. 他提起那笔旧账，她的手指顿了一下
+3. 她换了话题，但没否认`;
+    const out = subdivFromBlock(block, { beat: 4, limit: 6 });
+    assert.equal(out[SD.beat], 4);
+    assert.equal(out[SD.title], '试探与旧账');
+    assert.equal(out[SD.current], 1);
+    assert.equal(out[SD.items].length, 3);
+    assert.match(out[SD.items][1], /旧账/);
+
+    const capped = subdivFromBlock(block, { beat: 1, limit: 2 });
+    assert.equal(capped[SD.items].length, 2);
+});
+
+test('subdivFromBlock：没有编号条 / 空 → null', () => {
+    assert.equal(subdivFromBlock('', {}), null);
+    assert.equal(subdivFromBlock('标题: 只有标题', {}), null);
+});
+
+test('renderSubdivSection：只注入当前这一格，不泄漏后面的格', () => {
+    const main = { ...mainOf(), [MAIN_TITLE]: '夜谈', [MAIN_GOAL]: '把话挑明' };
+    const { lines, current, count } = renderSubdivSection(main, normOf({ current: 1 }));
+    const text = lines.join('\n');
+    assert.equal(current, 1);
+    assert.equal(count, 3);
+    assert.match(text, /第 2 拍 \/ 共 3 拍/);
+    assert.match(text, /她递茶/);
+    assert.doesNotMatch(text, /旧账/, '后面的格不能出现（防编排泄漏）');
+    assert.doesNotMatch(text, /换了话题/);
+    assert.match(text, /本拍已落/, '落拍回报还是同一个 token');
+});
+
+test('renderSubdivSection：也能直接吃存档里那份（中文字段名）', () => {
+    const { count, current } = renderSubdivSection(mainOf(), storyOf({ [SD.current]: 2 }));
+    assert.equal(count, 3);
+    assert.equal(current, 2);
+});
+
+test('renderSubdivSection：格号说对，且只有走到最后一格时才报「3/3」', () => {
+    const first = renderSubdivSection(mainOf(), normOf({ current: 1 })).lines.join('\n');
+    const last = renderSubdivSection(mainOf(), normOf({ current: 3 })).lines.join('\n');
+    assert.match(first, /第 1\/3 格/);
+    assert.doesNotMatch(first, /第 3\/3 格/);
+    assert.match(last, /第 3\/3 格/);
+    // 「最后一格落了 → 这一拍算落地」这句每一格都该说（模型提前知道整条路怎么收）
+    assert.match(first, /最后一格/);
+});
