@@ -942,8 +942,9 @@ export function emptyMain() {
     [KEY_REVIEW_NOTE]: '',
     [MAIN_STARTED]: '',
     [MAIN_ENDED]: '',
-    // ★ 0.51.0：换篇章 / 清空主线时把细分一起带走（它挂的是旧那一拍）。
+    // ★ 0.51.0 / 0.52.0：换篇章 / 清空主线时把细分一起带走（它挂的是旧那几拍）。
     [SUBDIV]: null,
+    [SUBDIV_TABLE]: null,
   };
 }
 
@@ -2543,6 +2544,13 @@ export function transportErrorOf(error) {
  *     回到本章的下一拍 —— 这就是「细分走完还能接上原本的节拍」。
  */
 export const SUBDIV = '细分';
+/**
+ * ★ 0.52.0（用户提的）：**可以提前把还没演到的拍也细分好**，到那一拍自动生效。
+ *
+ * 形状：`{ "3": { 标题, 格[], 当前 }, "5": {…} }` —— 按拍号存，一拍一份。
+ * 老存档里只有一份 `细分`（0.51.x 的形状，挂在当前拍上），读取时兼容（见 subdivTable）。
+ */
+export const SUBDIV_TABLE = '细分表';
 export const SD = {
   /** 挂在第几拍（只有等于 `主线.当前拍` 时才生效）。 */
   beat: '拍',
@@ -2553,29 +2561,57 @@ export const SD = {
   current: '当前',
 };
 
-/** 读这一章的细分；结构不对 / 没有 → null。 */
-export function subdivOf(main) {
-  const raw = main?.[SUBDIV];
+/** 把存档里的一份细分（老的单份 / 表里的一格）归一化；结构不对 → null。 */
+function normalizeSubdiv(raw, fallbackBeat = 1) {
   if (!isPlainObject(raw)) return null;
   const itemsRaw = Array.isArray(raw[SD.items]) ? raw[SD.items] : [];
   const items = itemsRaw.map((item) => String(unwrap(item) ?? '').trim()).filter(Boolean);
   if (!items.length) return null;
   return {
-    beat: Math.max(1, Math.round(toNumber(raw[SD.beat], 1))),
+    beat: Math.max(1, Math.round(toNumber(raw[SD.beat] ?? fallbackBeat, 1))),
     title: String(unwrap(raw[SD.title]) ?? '').trim(),
     items,
     current: Math.max(1, Math.round(toNumber(raw[SD.current], 1))),
   };
 }
 
+/** 读这一章的细分（**老的**单份形状；新的按拍存见 subdivTable）。 */
+export function subdivOf(main) {
+  return normalizeSubdiv(main?.[SUBDIV]);
+}
+
 /**
- * 细分**此刻是否生效**：挂的那一拍正好是当前拍才算。
- * 手动换拍 / 换章 / 重新排拍之后，旧细分自动失效（不必额外清理，读的时候就不认了）。
+ * 整张「细分表」：拍号 → 归一化后的那一条。
+ * 兼容 0.51.x 的老存档（只有一份 `细分`）—— 它只对它自己记的那一拍生效。
+ */
+export function subdivTable(main) {
+  const out = {};
+  const table = main?.[SUBDIV_TABLE];
+  if (isPlainObject(table)) {
+    for (const [key, raw] of Object.entries(table)) {
+      const beat = Math.round(toNumber(key, 0));
+      if (!beat || beat < 1) continue;
+      const norm = normalizeSubdiv(raw, beat);
+      if (norm) out[beat] = norm;
+    }
+  }
+  const legacy = normalizeSubdiv(main?.[SUBDIV], 1);
+  if (legacy && !out[legacy.beat]) out[legacy.beat] = legacy;
+  return out;
+}
+
+/** 某一拍排好的细分（没排过 → null）。 */
+export function subdivAt(main, beat) {
+  const table = subdivTable(main);
+  return table[Math.max(1, Math.round(toNumber(beat, 1)))] || null;
+}
+
+/**
+ * 细分**此刻是否生效**：当前这一拍排过，才算生效。
+ * 提前排好的后面几拍就躺在表里不动 —— 等拍到那一拍，它自然就成了 active（沉浸式游玩靠这个）。
  */
 export function subdivActive(main) {
-  const sd = subdivOf(main);
-  if (!sd) return null;
-  return sd.beat === currentBeat(main) ? sd : null;
+  return subdivAt(main, currentBeat(main));
 }
 
 /** 这一格落了之后的下一步：还有下一格 → 推进；已经是最后一格 → `finished: true`。 */

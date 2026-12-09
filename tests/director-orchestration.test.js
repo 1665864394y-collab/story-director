@@ -65,7 +65,9 @@ function fixture(overrides = {}) {
         'generateEpic', 'applyEpic', 'antiRepeatBlock', 'buildUserPrompt', 'chaptersPerEpic', 'renderSetTab',
         'markGenerated', 'markBeatTurn', 'blockedByCooldown',
         // ★ 0.51.0：evaluateDirector 的落拍现在走 landMainBeat（普通换拍与「细分演完」共用）
-        'landMainBeat'];
+        'landMainBeat',
+        // ★ 0.52.0：细分表现在按拍号存，落拍时要把这一拍摘掉
+        'subdivRaw', 'subdivTableRaw', 'writeSubdivEntry', 'dropSubdivEntry'];
     vm.runInContext('let evaluating = false, closingChapterTask = null;\n' + names.map(functionSource).join('\n'), context);
     return { context, s, main, epic, calls, notices, cancelled,
         switchChat: () => { scope = 'other'; }, generation: ok => { generated = ok; } };
@@ -284,7 +286,7 @@ function withSubdiv(h, current = 1, items = ['甲', '乙', '丙']) {
 test('细分：一格落地只推进格号，父拍不动', async () => {
     const h = withSubdiv(fixture({ autoBeat: true }), 1);
     await h.context.evaluateDirector();
-    assert.equal(h.main[model.SUBDIV][model.SD.current], 2, '格号进到第 2 格');
+    assert.equal(h.main[model.SUBDIV_TABLE][2][model.SD.current], 2, '格号进到第 2 格');
     assert.equal(h.main[KEY_BEAT], 2, '父拍还是第 2 拍');
     assert.equal(h.main[KEY_BEAT_DONE], false);
 });
@@ -293,7 +295,8 @@ test('细分：最后一格落地 → 父拍推进，细分摘掉', async () => 
     const h = withSubdiv(fixture({ autoBeat: true }), 3);
     await h.context.evaluateDirector();
     assert.equal(h.main[KEY_BEAT], 3, '细分演完，这一拍照常算落地');
-    assert.ok(h.main[model.SUBDIV] === null || h.main[model.SUBDIV] === undefined, '细分被摘掉');
+    const left = h.main[model.SUBDIV_TABLE];
+    assert.ok(!left || !left[2], '这一拍的细分被摘掉');
 });
 
 test('细分：挂的拍不是当前拍 → 当作普通落拍（不认旧细分）', async () => {
@@ -301,4 +304,27 @@ test('细分：挂的拍不是当前拍 → 当作普通落拍（不认旧细分
     h.main[model.SUBDIV][model.SD.beat] = 1;   // 挂第 1 拍，但当前是第 2 拍
     await h.context.evaluateDirector();
     assert.equal(h.main[KEY_BEAT], 3, '普通路径：父拍直接推进');
+});
+
+test('提前排好的细分：这一拍落地后，下一拍那份仍留在表里（到那一拍自动生效）', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[MAIN_BEATS].push('第三拍');
+    h.main[model.SUBDIV_TABLE] = { 3: { [model.SD.title]: '摊牌', [model.SD.items]: ['甲', '乙'], [model.SD.current]: 1 } };
+    h.context.landingReportedByReply = () => true;
+    h.s.run.beatAt = 9;
+    await h.context.evaluateDirector();
+    assert.equal(h.main[KEY_BEAT], 3, '第 2 拍落地 → 进入第 3 拍');
+    assert.equal(h.main[model.SUBDIV_TABLE][3][model.SD.items].length, 2, '第 3 拍的预排还在');
+});
+
+test('细分演完：只摘掉这一拍的细分，别拍的预排不动', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[MAIN_BEATS].push('第三拍');
+    h.main[model.SUBDIV] = { [model.SD.beat]: 2, [model.SD.items]: ['甲'], [model.SD.current]: 1 };
+    h.main[model.SUBDIV_TABLE] = { 3: { [model.SD.items]: ['乙'], [model.SD.current]: 1 } };
+    h.context.landingReportedByReply = () => true;
+    h.s.run.beatAt = 9;
+    await h.context.evaluateDirector();
+    assert.equal(h.main[KEY_BEAT], 3, '只有一格的细分落完 → 这一拍落地');
+    assert.ok(h.main[model.SUBDIV_TABLE][3], '第 3 拍的预排没被顺手清掉');
 });

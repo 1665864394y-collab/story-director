@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection, critiqueText,
-    SUBDIV, SD, MAIN_BEATS, MAIN_TITLE, MAIN_GOAL, KEY_BEAT,
+    subdivTable, subdivAt,
+    SUBDIV, SUBDIV_TABLE, SD, MAIN_BEATS, MAIN_TITLE, MAIN_GOAL, KEY_BEAT,
 } from '../model.js';
 
 const mainOf = (over = {}) => ({ [MAIN_BEATS]: ['一·相遇', '二·试探', '三·摊牌'], [KEY_BEAT]: 2, ...over });
@@ -125,4 +126,24 @@ test('细分朱批的措辞不会叠成「上一版这一拍的上一版细分�
     const text = critiqueText('三格都在原地打转，没有往前推', 'subdiv');
     assert.match(text, /上一版这一拍的细分/);
     assert.doesNotMatch(text, /上一版这一拍的上一版/);
+});
+
+test('subdivTable：多拍各自独立，并兼容 0.51 的老单项 `细分`', () => {
+    const main = {
+        ...mainOf(),
+        [SUBDIV_TABLE]: { 3: { [SD.title]: '摊牌', [SD.items]: ['甲', '乙'], [SD.current]: 1 } },
+        [SUBDIV]: { [SD.beat]: 2, [SD.items]: ['旧的一份'], [SD.current]: 1 },
+    };
+    const table = subdivTable(main);
+    assert.deepEqual(Object.keys(table).sort(), ['2', '3']);
+    assert.equal(table[3].items.length, 2);
+    assert.equal(subdivAt(main, 3).title, '摊牌');
+    assert.equal(subdivAt(main, 1), null);
+});
+
+test('subdivActive 只认当前拍：提前排好的后面几拍，到那一拍才生效', () => {
+    const main = { ...mainOf({ [KEY_BEAT]: 1 }), [SUBDIV_TABLE]: { 3: { [SD.items]: ['甲'] } } };
+    assert.equal(subdivActive(main), null, '第 1 拍没有细分');
+    main[KEY_BEAT] = 3;
+    assert.equal(subdivActive(main).items.length, 1, '演到第 3 拍自动生效');
 });
