@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection,
+    subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection, critiqueText,
     SUBDIV, SD, MAIN_BEATS, MAIN_TITLE, MAIN_GOAL, KEY_BEAT,
 } from '../model.js';
 
@@ -119,4 +119,10 @@ test('一格也是合法细分：只有一格时，落了这一拍就算落地',
     assert.doesNotMatch(text, /这是第 1\/1 格/);
     const step = subdivAdvance(one);
     assert.equal(step.finished, true, '只有一格 → 落了就该推进父拍');
+});
+
+test('细分朱批的措辞不会叠成「上一版这一拍的上一版细分」', () => {
+    const text = critiqueText('三格都在原地打转，没有往前推', 'subdiv');
+    assert.match(text, /上一版这一拍的细分/);
+    assert.doesNotMatch(text, /上一版这一拍的上一版/);
 });

@@ -65,7 +65,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.51.2';
+const VERSION = '0.51.3';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2853,15 +2853,19 @@ function buildSubdivSystemPrompt({ rejected = null } = {}) {
         `- 整体节奏：${intensity.label}。`,
     ];
     if (rejected?.note) lines.push('', `⚠ 正文模型上一轮报了问题：${rejected.note}`);
+    // ★ 0.51.3：格式样例**按格数生成**。以前固定摆 3 条，而要求里写着「一共 1~2 格」——
+    //   模型对着一份 3 格样例，最省力的做法就是写 3 格（`subdivFromBlock` 只好再截掉）。
+    const 数字 = ['一', '二', '三', '四', '五', '六'];
+    const samples = Array.from({ length: budget }, (_, i) => (
+        `${i + 1}. 〔第${数字[i] || i + 1}格内容${i === 0 ? '：一层楼能演完的一个回合' : ''}〕`
+    ));
     lines.push(
         '',
         '按下面格式输出，标签原样照写，且**只输出一个区块**：',
         '',
         '<StorySubBeats>',
         '标题: 〔这一步在干什么，一句话〕',
-        '1. 〔第一格内容：一层楼能演完的一个回合〕',
-        '2. 〔第二格内容〕',
-        '3. 〔第三格内容；按实际数量继续或删减编号项〕',
+        ...samples,
         '</StorySubBeats>',
         '',
         ...DESIGN_BOTH,
