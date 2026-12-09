@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.52.1';
+const VERSION = '0.53.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -349,11 +349,11 @@ const DEFAULT = {
      */
     beatTarget: 6,
     /**
-     * ★ 0.51.0：一拍写不完时，**把它拆成几格**（细分）。
+     * ★ 0.51.0：一拍写不完时，**先分析它、再把它改写成几步**（细分）。
      *
      * 用户提的：「一般一个节拍一层楼，但某个节拍一层楼写不完、或者写不细 ——
      * 想给某个节拍再做一个细分，拓展它，细分走完还能接上原本的节拍。」
-     * 这里是「默认几格」（2）；弹窗里可以每次另选 **1~6** —— 一格也是合法选择（只想补一个小步）。
+     * 这里是「默认几步」（2）；弹窗里可以每次另选 **1~6** —— 一步也是合法选择（只想补一个小步）。
      */
     subdivCount: 2,
     /**
@@ -2002,7 +2002,7 @@ function currentBeatLine() {
             const k = Math.min(subdiv.items.length, Math.max(1, Math.round(toNumber(subdiv.current, 1))));
             const item = String(subdiv.items[k - 1] ?? '').trim();
             const parent = String(unwrap(beats[subdiv.beat - 1]) ?? '').trim();
-            return `第 ${subdiv.beat} 拍（细分中）· 第 ${k}/${subdiv.items.length} 格：${item}`
+            return `第 ${subdiv.beat} 拍（已改写为 ${subdiv.items.length} 步）· 第 ${k}/${subdiv.items.length} 步：${item}`
                 + (parent ? `（这一拍要达成的事：${parent}）` : '');
         }
         const n = Math.max(1, Math.round(toNumber(currentBeat(main), 1)));
@@ -2812,7 +2812,7 @@ const DESIGN_SIDE = [
 ];
 
 /**
- * ★ 0.51.0：**把某一拍拆成几格**（细分）的设计提示词。
+ * ★ 0.51.0 / 0.53.0：**先分析某一拍、再把它改写成几步**（细分）的设计提示词。
  *
  * 为什么要它：一拍一层楼时，遇到「这一拍内容多 / 想写细」就只能硬塞在一层里，
  * 结果要么赶、要么糊。细分的任务**不是重写剧情**，只是把「这一步」拆成几个回合，
@@ -2837,7 +2837,8 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
 
     const lines = [
         '你是「故事导演」的**分镜设计师**，为一个正在进行的角色扮演服务。',
-        '你的唯一任务：把**这一拍**拆成几格（每格 = 一层楼 / 一条回复的量），让这一步能写得细腻、不赶。',
+        '你的唯一任务：**先把这一拍分析清楚，再把它改写成几步**（一步 = 一层楼 / 一条回复的量）。',
+        '改写是**等价替换**：几步合起来正好等于原来那一拍，不多不少 —— 你不是在拍表里加拍，也不是改剧情，只是把「一步演完」改成「分几步演完」。',
         '规则优先级：用户在本插件里明确提出来的要求（优先满足）> 本提示词里的设计规则 > 角色卡自带设定（只作可选参考）；卡与世界书里已有的设定是**既成事实**，只能沿用、不能改写。',
         '你不写正文，只交一份给叙事者照做的分镜表。',
         '',
@@ -2851,19 +2852,25 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
         target ? `**这一拍要达成的事（不许改）**：${target}` : '',
         anchor ? `这一拍的剧情锚点（新的一版要与它一致）：${anchor}` : '',
         ...(future ? [
-            `⚠ **它是第 ${beat} 拍的事，不是现在的事**：格里的内容要落在第 ${beat} 拍那个位置 —— 不要写第 ${doing} 拍正在发生的事，也不要提前把第 ${beat} 拍之后的事兑现。`,
-            '　 现在这第 ' + doing + ' 拍演成什么样还不知道，所以格与格之间**只写「这一拍内部的推进」**，别假设前面几拍的具体结果。',
+            `⚠ **它是第 ${beat} 拍的事，不是现在的事**：步里的内容要落在第 ${beat} 拍那个位置 —— 不要写第 ${doing} 拍正在发生的事，也不要提前把第 ${beat} 拍之后的事兑现。`,
+            '　 现在这第 ' + doing + ' 拍演成什么样还不知道，所以步与步之间**只写「这一拍内部的推进」**，别假设前面几拍的具体结果。',
         ] : []),
         '',
-        '硬要求：',
-        '- **只拆这一拍，目标一个字都不许改**：你不是重写剧情，只是把这一步拆细成几个回合。',
-        '- **不许越过这一拍**：不要提前演后面的拍，也不要在细分里就把章目标收掉 —— 细分演完，这一拍就算落了。',
-        '- **每格必须有一件真的发生的事**：谁做了什么、谁说了什么、局面变成了什么样。',
-        '  ❌ 「她想了想，决定明天再说」这种没有局面的空格不要；✅ 「账房把账本推过来，指着一行对不上」。',
-        '- **格与格要咬住**：前一格的结果是后一格的起点（因为 A 所以 B），不要写成几个平行的小片段。',
-        '- **一格 = 一个场面里的一个回合**：不要在一格里写完三个场面；该给 {{user}} 回应的地方留出来。',
-        '- **形状别重复**：不要把每一格都写成「有人来传话 → 他照做」。',
-        `- 一共 1~${budget} 格（**宁少勿多**：只想补一个小步就 1 格，要铺开就 ${budget} 格），按演出顺序排列。`,
+        '第一步：**分析这一拍**（结论写进输出里的「分析:」一行，2~4 句）——',
+        '- 它要让人看到什么变化（这一拍结束时局面应该和开始时哪里不同）；',
+        '- 为什么一步演不完：是信息要分几轮才给完、是要先试探再摊牌、还是几个人的反应必须分开写；',
+        '- 所以你把它切成几步、每一步各交什么、最后一步在哪里收口。',
+        '⚠ 分析里只描述这一拍**内部**怎么推进；现在这一拍之前的实际处境是逐轮长出来的，别假设具体台词与结果。',
+        '',
+        '第二步：把它**改写成几步**（这才是你的输出）。硬要求：',
+        '- **等价替换**：几步合起来 = 原来这一拍。**不新增事件、不多给一个结果**，也不许提前兑现后面拍的事。',
+        '- **每步必须有一件真的发生的事**：谁做了什么、谁说了什么、局面变成了什么样。',
+        '  ❌ 「她想了想，决定明天再说」这种没有局面的空步不要；✅ 「账房把账本推过来，指着一行对不上」。',
+        '- **步与步要咬住**：前一步的结果是后一步的起点（因为 A 所以 B），不要写成几个平行的小片段。',
+        '- **一步 = 一个场面里的一个回合**：不要一步里写完三个场面；该给 {{user}} 回应的地方留出来。',
+        '- **形状别重复**：不要把每一步都写成「有人来传话 → 他照做」。',
+        `- 一共 1~${budget} 步（**宁少勿多**：只想补一个小步就 1 步，要铺开就 ${budget} 步），按演出顺序排列。`,
+        '- 原拍的目标一个字都不许改；也不要越过这一拍（不提前演后面的拍，不在改写里把章目标收掉）。',
         `- 整体节奏：${intensity.label}。`,
     ];
     if (rejected?.note) lines.push('', `⚠ 正文模型上一轮报了问题：${rejected.note}`);
@@ -2871,14 +2878,15 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
     //   模型对着一份 3 格样例，最省力的做法就是写 3 格（`subdivFromBlock` 只好再截掉）。
     const 数字 = ['一', '二', '三', '四', '五', '六'];
     const samples = Array.from({ length: budget }, (_, i) => (
-        `${i + 1}. 〔第${数字[i] || i + 1}格内容${i === 0 ? '：一层楼能演完的一个回合' : ''}〕`
+        `${i + 1}. 〔第${数字[i] || i + 1}步内容${i === 0 ? '：一层楼能演完的一个回合' : ''}〕`
     ));
     lines.push(
         '',
         '按下面格式输出，标签原样照写，且**只输出一个区块**：',
         '',
         '<StorySubBeats>',
-        '标题: 〔这一步在干什么，一句话〕',
+        '分析: 〔这一拍要让人看到什么变化 / 为什么一步写不完 / 切成几步各交什么〕',
+        '标题: 〔改写成哪几步，一句话〕',
         ...samples,
         '</StorySubBeats>',
         '',
@@ -4070,6 +4078,8 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
 function subdivRaw(entry) {
     return {
         [SD.title]: String(entry?.title ?? '').trim(),
+        // ★ 0.53.0：把「分析」也存下来 —— 面板与弹窗会显示它，重排时也知道当初为什么这么拆。
+        [SD.plan]: String(entry?.plan ?? '').trim(),
         [SD.items]: Array.isArray(entry?.items) ? entry.items.slice() : [],
         [SD.current]: Math.max(1, Math.round(toNumber(entry?.current, 1))),
     };
@@ -4113,10 +4123,10 @@ async function clearSubdivTable() {
 }
 
 /**
- * ★ 0.51.0 / 0.52.0：生成**某一拍**的细分 —— 把这一拍拆成几格，写细一点。
+ * ★ 0.51.0 / 0.52.0 / 0.53.0：生成**某一拍**的细分 —— 先分析它，再把它改写成几步。
  *
  * 与其它生成器的区别：它**不动拍表**，只往 `主线.细分表[拍号]` 里塞一份分镜；
- * 可以提前给还没演到的拍排好（到那一拍自动生效，不用停下来生成）；演完最后一格，
+ * 可以提前给还没演到的拍排好（到那一拍自动生效，不用停下来生成）；演完最后一步，
  * 这一拍照常算落地，回到原来的拍表（见 landMainBeat）。
  */
 async function generateSubdiv({ quiet = true, userText = '', force = false, critique = '', beat: wantBeat = 0 } = {}) {
@@ -4158,6 +4168,7 @@ async function generateSubdiv({ quiet = true, userText = '', force = false, crit
         //   注意写入的是**归一化**的那份（table 里读出来就是 normalized，写回去要转成中文字段）。
         await writeSubdivEntry(beat, {
             title: subdiv[SD.title] || '',
+            plan: subdiv[SD.plan] || '',
             items: subdiv[SD.items],
             current: 1,
         });
@@ -4167,8 +4178,8 @@ async function generateSubdiv({ quiet = true, userText = '', force = false, crit
         const name = String(subdiv[SD.title] ?? '').trim();
         const ahead = beat > currentBeat(mainState());
         toast(ahead
-            ? `第 ${beat} 拍已预排 ${count} 格${name ? `「${name}」` : ''} —— 演到这一拍时自动生效，不用再生成。`
-            : `第 ${beat} 拍已拆成 ${count} 格${name ? `「${name}」` : ''} —— 每演完一格照常写回报，走完就回主线。`, 'success');
+            ? `第 ${beat} 拍已预排 ${count} 步${name ? `「${name}」` : ''} —— 演到这一拍时自动生效，不用再生成。`
+            : `第 ${beat} 拍已改写成 ${count} 步${name ? `「${name}」` : ''} —— 每演完一步照常写回报，走完就回主线。`, 'success');
         return true;
     } catch (error) {
         console.debug('[故事导演] 生成细分失败', error);
@@ -4443,7 +4454,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
         const no = index + 1;
         const marks = [
             no === cur ? '正在演' : (no > cur ? '还没到' : '已演过'),
-            prep[no] ? `已预排 ${prep[no].items.length} 格` : '',
+            prep[no] ? `已预排 ${prep[no].items.length} 步` : '',
         ].filter(Boolean).join(' · ');
         return `<option value="${no}" ${no === beat ? 'selected' : ''}>第 ${no} 拍 · ${esc(text)}（${marks}）</option>`;
     }).join('');
@@ -4451,37 +4462,37 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
     body.className = 'sd-subdiv-form';
     body.innerHTML = `
         <p class="sd-dialog-note">
-            <b>细分 = 把一拍拆成几格</b>，一层楼演一格 —— 只为写细，不改剧情。
-            格走完，这一拍照常算落地，主线回到原来的拍表接着演。
-            <b>可以提前细分还没到的拍</b>：排好之后演到那一拍会自动按它开场，不用停下来生成。
+            <b>细分 = 先分析这一拍，再把它改写成几步</b>（一步一层楼）—— 只换写法，不加剧情：
+            几步合起来正好等于原来那一拍，走完这一拍照常落地，主线回到原来的拍表。
+            <b>可以提前给还没到的拍排好</b>：演到那一拍会自动按它开场，不用停下来生成。
         </p>
         ${beats.length ? `<label class="sd-dialog-field"><span>细分哪一拍</span>
             <select data-field="beat">${beatOptions}</select>
         </label>` : ''}
-        ${target ? `<p class="sd-dialog-pin">🎬 <b>第 ${beat} 拍</b>要达成的事（细分不会改它）：<br>${esc(target)}</p>` : ''}
-        ${existing ? `<p class="sd-dialog-pin">📐 这一拍已经拆成 ${existing.items.length} 格${beat === cur ? `，正在演第 ${Math.min(existing.current, existing.items.length)} 格` : ''}；重新细分会把格号回到 1。</p>` : ''}
+        ${target ? `<p class="sd-dialog-pin">🎬 <b>第 ${beat} 拍</b>原本要达成的事（改写不会动它）：<br>${esc(target)}</p>` : ''}
+        ${existing ? `<p class="sd-dialog-pin">📐 这一拍已经改写成 ${existing.items.length} 步${beat === cur ? `，正在演第 ${Math.min(existing.current, existing.items.length)} 步` : ''}；重新改写会把步号回到 1。${existing.plan ? `<br>上次的分析：${esc(existing.plan)}` : ''}</p>` : ''}
         <label class="sd-dialog-field">
-            <span>你对这次细分的要求 / 倾向<b>（留空 = 让它自己按当前处境拆）</b></span>
-            <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 我要慢慢来：先写试探，再写摊牌&#10;· 每一格都要有对方的一个动作，别全是心理活动&#10;· 别在细分里把这一拍的底牌全掀了&#10;· 最后一格留个钩子，但别解释"></textarea>
+            <span>你对这次改写的要求 / 倾向<b>（留空 = 让它自己分析着拆）</b></span>
+            <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 我要慢慢来：先写试探，再写摊牌&#10;· 每一步都要有对方的一个动作，别全是心理活动&#10;· 别在改写里把这一拍的底牌全掀了&#10;· 最后一步留个钩子，但别解释"></textarea>
         </label>
         <label class="sd-dialog-field">
-            <span>朱批 —— 上一版细分<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
-            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 三格都在原地打转，没有往前推&#10;· 第一格就把事办完了，后面两格是硬凑&#10;· 跟这一拍没关系，写成了另一条线"></textarea>
+            <span>朱批 —— 上一版改写<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
+            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 三步都在原地打转，没有往前推&#10;· 第一步就把事办完了，后面两步是硬凑&#10;· 跟这一拍没关系，写成了另一条线"></textarea>
         </label>
-        <label class="sd-dialog-field"><span>拆成几格（1~6；默认 ${count}）</span>
+        <label class="sd-dialog-field"><span>改写成几步（1~6；默认 ${count}）</span>
             <input data-field="count" type="number" min="1" max="6" step="1" value="${esc(String(count))}">
         </label>
-        <p class="sd-dialog-hint">${regenerate ? '本次是<b>重新细分</b>' : '本次是<b>细分</b>'}　·　提前排好的那一拍，演到时自动生效；不想拆了就用面板上的「结束细分（回主线）」。<br>
+        <p class="sd-dialog-hint">${regenerate ? '本次是<b>重新改写这一拍</b>' : '本次是<b>把这一拍改写成几步</b>'}　·　提前排好的那一拍，演到时自动生效；不想拆了就用面板上的「结束细分（回主线）」。<br>
         ${CRITIQUE_HINT}</p>
     `;
 
     const picked = await storyDialog({
-        title: regenerate ? '重新细分一拍' : '细分一拍',
+        title: regenerate ? '重新改写这一拍' : '细分一拍',
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
-            { label: '留空，让它自己拆', result: { go: true, ask: '' } },
-            { label: '按这些要求拆分（只这一次）', result: { go: true, submit: true }, kind: 'ok', emit: true },
+            { label: '留空，让它自己分析着拆', result: { go: true, ask: '' } },
+            { label: '按这些要求改写（只这一次）', result: { go: true, submit: true }, kind: 'ok', emit: true },
         ],
     });
 
@@ -5409,7 +5420,7 @@ async function evaluateDirector({ live = null, reply } = {}) {
         //   卡住提醒与「已落等换拍」的措辞都要跟着说格，否则模型对不上号。
         const subdivHere = subdivActive(main);
         const unitLabel = subdivHere
-            ? `第 ${beat} 拍第 ${Math.min(subdivHere.current, subdivHere.items.length)} 格`
+            ? `第 ${beat} 拍第 ${Math.min(subdivHere.current, subdivHere.items.length)} 步`
             : `第 ${beat} 拍`;
 
         // ★ 同一拍已经连着注入好几轮了吗？（正文模型没回报「本拍已落」时，注入块会和上一轮几乎一模一样 ——
@@ -5478,13 +5489,13 @@ async function evaluateDirector({ live = null, reply } = {}) {
                             items: nextSub.items,
                             current: nextSub.current,
                         });
-                        toast(`第 ${beat} 拍的细分：第 ${nextSub.current - 1}/${nextSub.items.length} 格已落 → 第 ${nextSub.current} 格。`, 'success');
+                        toast(`第 ${beat} 拍：第 ${nextSub.current - 1}/${nextSub.items.length} 步已落 → 第 ${nextSub.current} 步。`, 'success');
                         syncMainInjection();
                         if (!panel?.hidden) render();
                         return;
                     }
                     // 最后一格也落了 → 这一拍照常算落地，细分摘掉（下面 landMainBeat 会一起清）
-                    toast(`第 ${beat} 拍的细分已经演完，回到本章的下一拍。`, 'success');
+                    toast(`第 ${beat} 拍改写出的 ${subdiv.items.length} 步已演完，回到本章的下一拍。`, 'success');
                 }
                 await landMainBeat({ live, count, total, beat });
             } else {
@@ -6201,7 +6212,7 @@ function renderNowTab() {
             const no = index + 1;
             const mark = no < beat ? '✔' : (no === beat ? '▶' : '·');
             const prepped = prepTable[no];
-            const tag = prepped ? `　〔已预排 ${prepped.items.length} 格${no === beat ? '' : '·演到自动生效'}〕` : '';
+            const tag = prepped ? `　〔已预排 ${prepped.items.length} 步${no === beat ? '' : '·演到自动生效'}〕` : '';
             return `<li class="sd-beat ${no === beat ? 'is-now' : ''}">${esc(`${mark} ${no}. ${text}${tag}`)}</li>`;
         }).join('')
         : (() => {
@@ -6214,10 +6225,11 @@ function renderNowTab() {
     const subdiv = subdivActive(main);
     const subdivNow = subdiv ? Math.min(subdiv.current, subdiv.items.length) : 0;
     const subdivBlock = subdiv ? `
-            <p class="sd-sub">细分 · 第 ${subdiv.beat} 拍拆成 ${subdiv.items.length} 格${subdiv.title ? ` · ${esc(subdiv.title)}` : ''}</p>
+            <p class="sd-sub">第 ${subdiv.beat} 拍已改写成 ${subdiv.items.length} 步${subdiv.title ? ` · ${esc(subdiv.title)}` : ''}</p>
+            ${subdiv.plan ? `<p class="sd-note sd-dim">分析：${esc(subdiv.plan)}</p>` : ''}
             <ul class="sd-beats sd-subdiv">${subdiv.items.map((text, index) => {
                 const mark = index + 1 < subdivNow ? '✔' : (index + 1 === subdivNow ? '▶' : '·');
-                return `<li class="sd-beat ${index + 1 === subdivNow ? 'is-now' : ''}">${esc(`${mark} 格${index + 1}. ${text}`)}</li>`;
+                return `<li class="sd-beat ${index + 1 === subdivNow ? 'is-now' : ''}">${esc(`${mark} ${subdiv.beat}.${index + 1} ${text}`)}</li>`;
             }).join('')}</ul>` : '';
 
     host.innerHTML = `
@@ -6247,7 +6259,7 @@ function renderNowTab() {
             <ul class="sd-beats">${beatRows}</ul>${subdivBlock}
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-generate-chapter" title="${title ? '按当前处境重写整章的拍（拍号会回到第 1 拍）' : '按当前处境设计下一章的拍列表'}">${title ? '重新生成本章' : '设计下一章'}</button>
-                <button type="button" class="sd-btn sd-subdiv-beat" title="一拍一层楼写不完 / 想写细：把它拆成几格（一格一层楼），也可以提前给还没演到的拍排好，演到时自动生效" ${beat <= beats.length ? '' : 'disabled'}>${subdiv ? '重新细分这一拍' : '细分一拍'}</button>
+                <button type="button" class="sd-btn sd-subdiv-beat" title="一拍一层楼写不完 / 想写细：先分析这一拍，再把它改写成几步（一步一层楼）；也可以提前给还没演到的拍排好，演到时自动生效" ${beat <= beats.length ? '' : 'disabled'}>${subdiv ? '重新细分这一拍' : '细分一拍'}</button>
                 ${subdiv ? `<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束细分（回主线）</button>` : ''}
                 <button type="button" class="sd-btn sd-force-open" title="跳过等待，现在就定篇章 + 开第一章">立刻开篇</button>
                 <button type="button" class="sd-btn sd-next-beat" title="正文模型忘了写「本拍已落」时，手动把它推进一拍">手动推进一拍</button>
@@ -6375,7 +6387,7 @@ function renderMainTab() {
             const entry = prep[no];
             const now = currentBeat(main);
             const state = no < now ? '已演过' : (no === now ? `正在演第 ${Math.min(entry.current, entry.items.length)}/${entry.items.length} 格` : '演到时自动生效');
-            return `<li class="sd-beat">${esc(`第 ${no} 拍 · ${entry.title || '（未命名）'} · ${entry.items.length} 格 · ${state}`)}`
+            return `<li class="sd-beat">${esc(`第 ${no} 拍 · ${entry.title || '（未命名）'} · ${entry.items.length} 步 · ${state}`)}`
                 + ` <button type="button" class="sd-btn sd-drop-subdiv" data-beat="${no}" title="丢掉这一拍的细分（不影响拍表）">丢弃</button></li>`;
         }).join('')}</ul>`
         : '<p class="sd-empty">还没有细分。</p>';
@@ -6405,11 +6417,11 @@ function renderMainTab() {
             这两种都会**丢掉被重排那几拍上已经排好的细分**（分镜是按旧拍写的，留着只会对不上）。</p>
         </div>
         <div class="sd-card">
-            <div class="sd-card-head"><span class="sd-card-title">细分（一拍拆成几格）</span><span class="sd-chip">${prepNos.length} 拍已排</span></div>
-            <p class="sd-note">细分只影响叙事节奏，<b>不改拍表</b>：一格一层楼，格走完这一拍照常落地。可以提前排还没到的拍，演到时自动生效。</p>
+            <div class="sd-card-head"><span class="sd-card-title">细分（把一拍改写成几步）</span><span class="sd-chip">${prepNos.length} 拍已排</span></div>
+            <p class="sd-note">细分只影响叙事节奏，<b>不改拍表</b>：先分析这一拍，再把它改写成几步（一步一层楼），几步走完这一拍照常落地。可以提前排还没到的拍，演到时自动生效。</p>
             ${prepRows}
             <div class="sd-row">
-                <button type="button" class="sd-btn sd-subdiv-beat" title="选一拍拆成几格（可以提前排还没到的拍）">细分一拍</button>
+                <button type="button" class="sd-btn sd-subdiv-beat" title="选一拍：先分析它，再改写成几步（可以提前排还没到的拍）">细分一拍</button>
                 ${activeSubdiv ? '<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束当前细分</button>' : ''}
             </div>
         </div>
@@ -7011,7 +7023,7 @@ async function manualAdvanceBeat() {
             save();
             syncMainInjection();
             render();
-            toast(`第 ${beat} 拍细分：已切到第 ${nextSub.current}/${nextSub.items.length} 格。`, 'success');
+            toast(`第 ${beat} 拍：已切到第 ${nextSub.current}/${nextSub.items.length} 步。`, 'success');
             return;
         }
         await landMainBeat({ count: aiMessageCount(), total: beats.length, beat });
@@ -7411,7 +7423,7 @@ async function manualRewindBeat() {
         save();
         syncMainInjection();
         render();
-        toast(`退回第 ${back} 格（共 ${subdiv.items.length} 格）—— 这一格会重新演。`, 'success');
+        toast(`退回第 ${back} 步（共 ${subdiv.items.length} 步）—— 这一步会重新演。`, 'success');
         return;
     }
     const beat = currentBeat(main);

@@ -96,11 +96,11 @@ test('renderSubdivSection：也能直接吃存档里那份（中文字段名）'
 test('renderSubdivSection：格号说对，且只有走到最后一格时才报「3/3」', () => {
     const first = renderSubdivSection(mainOf(), normOf({ current: 1 })).lines.join('\n');
     const last = renderSubdivSection(mainOf(), normOf({ current: 3 })).lines.join('\n');
-    assert.match(first, /第 1\/3 格/);
-    assert.doesNotMatch(first, /第 3\/3 格/);
-    assert.match(last, /第 3\/3 格/);
+    assert.match(first, /第 1\/3 步/);
+    assert.doesNotMatch(first, /第 3\/3 步/);
+    assert.match(last, /第 3\/3 步/);
     // 「最后一格落了 → 这一拍算落地」这句每一格都该说（模型提前知道整条路怎么收）
-    assert.match(first, /最后一格/);
+    assert.match(first, /最后一步/);
 });
 
 test('renderSubdivSection：把主线那两套兜底（已落等换格 / 连着几轮没落）带进细分块', () => {
@@ -108,16 +108,16 @@ test('renderSubdivSection：把主线那两套兜底（已落等换格 / 连着�
         landedHold: '第 2 拍第 2 格',
         focusStale: '第 2 拍第 2 格已经连着演了 3 轮还没落地',
     }).lines.join('\n');
-    assert.match(text, /这一格已经落了/);
+    assert.match(text, /这一步已经落了/);
     assert.match(text, /本轮\*\*不要重演它\*\*/);
     assert.match(text, /必须换个写法/);
 });
 
-test('一格也是合法细分：只有一格时，落了这一拍就算落地', () => {
+test('一步也是合法细分：只有一步时，落了这一拍就算落地', () => {
     const one = { beat: 2, title: '只补一小步', items: ['她把茶推过来，等他自己开口'], current: 1 };
     const text = renderSubdivSection(mainOf(), one).lines.join('\n');
-    assert.match(text, /只拆了这一格/);
-    assert.doesNotMatch(text, /这是第 1\/1 格/);
+    assert.match(text, /只拆了这一步/);
+    assert.doesNotMatch(text, /这是第 1\/1 步/);
     const step = subdivAdvance(one);
     assert.equal(step.finished, true, '只有一格 → 落了就该推进父拍');
 });
@@ -146,4 +146,18 @@ test('subdivActive 只认当前拍：提前排好的后面几拍，到那一拍�
     assert.equal(subdivActive(main), null, '第 1 拍没有细分');
     main[KEY_BEAT] = 3;
     assert.equal(subdivActive(main).items.length, 1, '演到第 3 拍自动生效');
+});
+
+test('解析「分析:」：存下来给导演看，但不进正文注入', () => {
+    const block = `分析: 这一拍要让账本的事浮出水面；一步写不完，因为得先试探、再回避、最后才摊牌。
+标题: 试探与旧账
+1. 她把茶推过来，先问闲话
+2. 他提起旧账，她手指顿了一下`;
+    const out = subdivFromBlock(block, { beat: 2, limit: 6 });
+    assert.match(out[SD.plan], /先试探、再回避、最后才摊牌/);
+    assert.equal(out[SD.items].length, 2);
+    assert.equal(out[SD.title], '试探与旧账');
+
+    const text = renderSubdivSection(mainOf(), { beat: 2, plan: out[SD.plan], items: out[SD.items], current: 1 }).lines.join('\n');
+    assert.doesNotMatch(text, /一步写不完，因为得先试探/, '分析只给导演看，不注入正文');
 });

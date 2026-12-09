@@ -2555,10 +2555,16 @@ export const SD = {
   /** 挂在第几拍（只有等于 `主线.当前拍` 时才生效）。 */
   beat: '拍',
   title: '标题',
-  /** 细分成几格：一条 = 一格 = 一层楼。 */
+  /** 细分成几步：一条 = 一步 = 一层楼（是这一拍的拆分，不是新加的拍）。 */
   items: '格',
-  /** 正在演第几格（1 起）。 */
+  /** 正在演第几步（1 起）。 */
   current: '当前',
+  /**
+   * ★ 0.53.0（用户提的）：**先把这一拍分析一遍，再把它改写成几步** ——
+   * 这一行就是那次分析（「它要让人看到什么变化 / 为什么一步写不完 / 切成几步各交什么」）。
+   * 只给导演看（面板），不进正文注入；改写的依据留个底，后续想重排也知道当初怎么想的。
+   */
+  plan: '分析',
 };
 
 /** 把存档里的一份细分（老的单份 / 表里的一格）归一化；结构不对 → null。 */
@@ -2570,6 +2576,7 @@ function normalizeSubdiv(raw, fallbackBeat = 1) {
   return {
     beat: Math.max(1, Math.round(toNumber(raw[SD.beat] ?? fallbackBeat, 1))),
     title: String(unwrap(raw[SD.title]) ?? '').trim(),
+    plan: String(unwrap(raw[SD.plan]) ?? '').trim(),
     items,
     current: Math.max(1, Math.round(toNumber(raw[SD.current], 1))),
   };
@@ -2637,12 +2644,16 @@ export function subdivAdvance(sd) {
 export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
   const text = String(block ?? '').replace(/\r/g, '').trim();
   if (!text) return null;
-  const titleMatch = text.match(/^\s*标题\s*[:：]\s*(.+)$/m);
-  const title = titleMatch ? String(titleMatch[1]).trim() : '';
-  // 去掉「标题:」那一行再拆编号条（留着它 splitBeats 也可能当成一条）
+  const pick = (name) => {
+    const hit = text.match(new RegExp(`^\\s*${name}\\s*[:：]\\s*(.+)$`, 'm'));
+    return hit ? String(hit[1]).trim() : '';
+  };
+  const title = pick('标题');
+  const plan = pick('分析');
+  // 去掉「标题: / 分析:」那几行再拆编号条（留着它们 splitBeats 也可能当成一条）
   const body = text
     .split('\n')
-    .filter((line) => !/^\s*标题\s*[:：]/.test(line))
+    .filter((line) => !/^\s*(?:标题|分析)\s*[:：]/.test(line))
     .join('\n');
   const cap = Math.max(1, Math.min(8, Math.round(toNumber(limit, 6))));
   const items = splitBeats(body).slice(0, cap);
@@ -2650,6 +2661,7 @@ export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
   return {
     [SD.beat]: Math.max(1, Math.round(toNumber(beat, 1))),
     [SD.title]: title,
+    [SD.plan]: plan,
     [SD.items]: items,
     [SD.current]: 1,
   };
@@ -2657,7 +2669,10 @@ export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
 
 /**
  * 细分时给正文的注入块（**替换** renderMainSection，而不是叠在它后面）：
- * 后面没轮到的格一律不注入 —— 与主线「只给 ▶ 那一拍」同一条纪律（防编排泄漏）。
+ * 后面没轮到的步一律不注入 —— 与主线「只给 ▶ 那一拍」同一条纪律（防编排泄漏）。
+ *
+ * ★ 0.53.0（用户反馈「感觉像在节拍下面又加了一个节拍」）：措辞从「格」改成「**步**」，
+ *   并且反复说清它是**同一拍的拆分**（等价改写），不是新加的拍 —— 走完最后一步这一拍就落地。
  */
 export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItems = 8, landedHold = '', focusStale = '' } = {}) {
   // 两种形状都接：`subdivOf` / `subdivActive` 给的是归一化对象（beat/title/items/current），
@@ -2676,44 +2691,49 @@ export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItem
   const count = items.length;
   const current = Math.min(count, Math.max(1, Math.round(toNumber(sd.current, 1))));
 
-  lines.push('【主线 · 这一拍正在细分】');
+  lines.push(`【主线 · 第 ${beatNo} 拍（已改写成 ${count} 步）】`);
   if (title || arc) lines.push(`本章：${[arc, title].filter(Boolean).join(' · ')}　（第 ${beatNo} 拍 / 共 ${total} 拍）`);
-  if (goal) lines.push(`章目标（整章走完才算，本轮的格不等于章目标）：${goal}`);
-  if (parent) lines.push(`这一拍要达成的事：${parent}`);
-  lines.push('细分**不是另一条线**：只是把这一拍拆成几格写细；格演完就回到本章的下一拍，回来之后照原来的拍表走。');
-  lines.push(`<${CURRENT_BEAT_TAG}>本轮演这一拍的第 ${current} 格（共 ${count} 格）：`);
-  lines.push(`　▶ ${current}. ${items[current - 1]}</${CURRENT_BEAT_TAG}>`);
-  if (current > 1) lines.push(`前面 ${current - 1} 格已经演过了（**不要重演**；它们造成的局面是既成事实）。`);
-  lines.push(`⚠ **后面那 ${Math.max(0, count - current)} 格还没到，不要抢演** —— 一格演完就照下面写回报。`);
+  if (goal) lines.push(`章目标（整章走完才算，本轮的步不等于章目标）：${goal}`);
+  if (parent) lines.push(`这一拍原本要达成的事：${parent}`);
+  lines.push('这几步是**同一拍的拆分**（不是新加的拍、也不是另一条线）：加起来就是这一拍；走完最后一步，这一拍照常算落地，接着才是本章的下一拍。');
+  lines.push(`<${CURRENT_BEAT_TAG}>本轮是第 ${beatNo} 拍的第 ${current}/${count} 步：`);
+  lines.push(`　▶ ${beatNo}.${current} ${items[current - 1]}</${CURRENT_BEAT_TAG}>`);
+  if (current > 1) lines.push(`前面 ${current - 1} 步已经演过了（**不要重演**；它们造成的局面是既成事实）。`);
+  // 只有一步时别摆「后面那 0 步」这种怪话。
+  if (count > current) {
+    lines.push(`⚠ **后面那 ${count - current} 步还没到，不要抢演** —— 一步演完就照下面写回报。`);
+  } else {
+    lines.push('⚠ 这一拍只拆了这一步：**把这一拍写完整**（不是只写个开头），写进正文之后再回报。');
+  }
   lines.push(
-    '　**一格不是一条回复的任务清单，可以跨多轮展开。** 本轮先承接 {{user}} 最新的言行，只推进这一格里的一小步；不要把交锋与结果一次包办。',
+    '　**一步不是一条回复的任务清单，可以跨多轮展开。** 本轮先承接 {{user}} 最新的言行，只推进这一步里的一小步；不要把交锋与结果一次包办。',
     '　**给回应留位置**：NPC 提问、试探、提出条件或向 {{user}} 发起行动时，在有实质回应空间的位置收笔；不要替他默认答应、拒绝或沉默。',
-    '　落地方式：把这一格写成**场里真的发生了什么** —— 谁做了什么、谁说了什么、局面变成了什么样。',
+    '　落地方式：把这一步写成**场里真的发生了什么** —— 谁做了什么、谁说了什么、局面变成了什么样。',
     '　**不要复读**：已经写过的对话、比喻、动作不要换几个词再写一遍。',
   );
   if (banUserAction) {
     lines.push('　**不要替 {{user}} 说话、做事、下决定**，也不要写「等他…之后再…」把剧情挂在他的反应上；把局面摆到他面前。');
   }
-  // ★ 与主线同款的两条兜底：这一格落了但按刹车在等 / 这格连着演了好几轮还没落。
-  //   细分块替换了主线块，如果不把这两句带过来，「写细」模式里就少了防复读与防重演的那层提示。
+  // ★ 与主线同款的两条兜底：这一步落了但按刹车在等 / 这步连着演了好几轮还没落。
+  //   细分块替换了主线块，如果不把这两句带过来，改写模式里就少了防复读与防重演的那层提示。
   if (landedHold) {
     lines.push(
-      `✅ **这一格已经落了**（插件按节奏再进下一格）—— 本轮**不要重演它**：`,
-      '　　写它留下的**余波**：别人的反应、被谁看见了、关系挪了一格；或者为下一格铺一步。',
+      `✅ **这一步已经落了**（插件按节奏再进下一步）—— 本轮**不要重演它**：`,
+      '　　写它留下的**余波**：别人的反应、被谁看见了、关系挪了一格；或者为下一步铺一步。',
     );
   }
   if (focusStale) {
     lines.push(
-      `　⚠ **${focusStale}** —— 说明你还没回报「这一格已经落地」，或者它确实还没发生。`,
+      `　⚠ **${focusStale}** —— 说明你还没回报「这一步已经落地」，或者它确实还没发生。`,
       '　　这一轮**必须换个写法**：不要重复上一轮用过的同一句话、同一个动作、同一个场景开头。',
       '　　**绝对不要**把上一轮那段对话换个词再说一遍 —— 那是复读，读者一眼就看得出来。',
     );
   }
-  lines.push('落拍回报（写进变量；**只在这一格真的写进正文之后写**）：');
-  lines.push(`　· 这一格真的发生了 → \`_.set('${PATH.main}.${KEY_BEAT_DONE}', true)\``);
-  lines.push(`　　（**不要**自己去改 \`${KEY_BEAT}\`，也**不要**写「${SUBDIV}」里的任何字段：格号由插件推进）`);
-  if (count > 1) lines.push(`　· 这是第 ${current}/${count} 格：**最后一格**落了之后，这一拍照常算落地，插件会接着推进本章的下一拍。`);
-  // 只拆了一格：这一格就是这一拍的全部，落了立刻回到下一拍（别让模型以为还有后续）。
-  else lines.push('　· 这一拍只拆了这一格：它落了，这一拍就算落地，插件会接着推进本章的下一拍。');
+  lines.push('落拍回报（写进变量；**只在这一步真的写进正文之后写**）：');
+  lines.push(`　· 这一步真的发生了 → \`_.set('${PATH.main}.${KEY_BEAT_DONE}', true)\``);
+  lines.push(`　　（**不要**自己去改 \`${KEY_BEAT}\`，也**不要**写「${SUBDIV}」里的任何字段：步号由插件推进）`);
+  if (count > 1) lines.push(`　· 这是第 ${current}/${count} 步：**最后一步**落了之后，这一拍照常算落地，插件会接着推进本章的下一拍。`);
+  // 只拆了一步：这一步就是这一拍的全部，落了立刻回到下一拍（别让模型以为还有后续）。
+  else lines.push('　· 这一拍只拆了一步：它落了，这一拍就算落地，插件会接着推进本章的下一拍。');
   return { lines, beat: beatNo, total, count, current };
 }
