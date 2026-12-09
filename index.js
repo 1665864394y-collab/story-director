@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.52.0';
+const VERSION = '0.52.1';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -3914,9 +3914,17 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
         [KEY_REVIEW_NOTE]: '',
         [MAIN_STARTED]: played > 0 ? (String(unwrap(previous[MAIN_STARTED]) ?? '') || new Date().toISOString()) : new Date().toISOString(),
         [MAIN_ENDED]: '',
-        // ★ 0.51.0 / 0.52.0：换章 / 重排拍 → 整张细分表作废（拍号对不上了）。
+        // ★ 0.51.0 / 0.52.0：拍表变了 → 细分跟着作废。
+        //   只保留**已经演过的那几拍**的细分（它们没被重排）；
+        //   第 played+1 拍起是新排的内容，旧分镜对不上了 —— 直接丢掉（用户提的）。
+        //   「重新生成本章」= played 0 → 整表清空。
         [SUBDIV]: null,
-        [SUBDIV_TABLE]: null,
+        [SUBDIV_TABLE]: subdivTableRaw((() => {
+            const kept = {};
+            const prep = subdivTable(previous);
+            for (const [no, entry] of Object.entries(prep)) if (Number(no) <= played) kept[no] = entry;
+            return kept;
+        })()),
     };
     await patchMain(fields, { live });
     const rt = s.run;
@@ -6358,6 +6366,19 @@ function renderMainTab() {
     const s = settings();
     const main = mainState();
     const beats = beatsOf(main);
+    // ★ 0.52.0：主线页也要能看到/管理细分（不然只有「当前」页看得到）
+    const prep = subdivTable(main);
+    const prepNos = Object.keys(prep).map(Number).filter((no) => no > 0).sort((a, b) => a - b);
+    const activeSubdiv = subdivActive(main);
+    const prepRows = prepNos.length
+        ? `<ul class="sd-beats sd-subdiv">${prepNos.map((no) => {
+            const entry = prep[no];
+            const now = currentBeat(main);
+            const state = no < now ? '已演过' : (no === now ? `正在演第 ${Math.min(entry.current, entry.items.length)}/${entry.items.length} 格` : '演到时自动生效');
+            return `<li class="sd-beat">${esc(`第 ${no} 拍 · ${entry.title || '（未命名）'} · ${entry.items.length} 格 · ${state}`)}`
+                + ` <button type="button" class="sd-btn sd-drop-subdiv" data-beat="${no}" title="丢掉这一拍的细分（不影响拍表）">丢弃</button></li>`;
+        }).join('')}</ul>`
+        : '<p class="sd-empty">还没有细分。</p>';
     host.innerHTML = `
         <div class="sd-main-progress" aria-label="当前拍进度">
             <span class="sd-main-progress-label">当前拍</span>
@@ -6380,7 +6401,17 @@ function renderMainTab() {
                 <button type="button" class="sd-btn sd-generate-chapter" title="按当前处境重写整章的拍 —— 拍号会回到第 1 拍">重新生成本章</button>
                 <button type="button" class="sd-btn sd-regen-rest" title="不动已经演过的拍，只把第 ${currentBeat(main)} 拍起的剩余内容重新设计">只重排剩下的拍</button>
             </div>
-            <p class="sd-note">⚠ <b>重新生成本章</b>会把拍号退回第 1 拍（整章重演）；只想改后面几拍就用<b>只重排剩下的拍</b>。</p>
+            <p class="sd-note">⚠ <b>重新生成本章</b>会把拍号退回第 1 拍（整章重演）；只想改后面几拍就用<b>只重排剩下的拍</b>。
+            这两种都会**丢掉被重排那几拍上已经排好的细分**（分镜是按旧拍写的，留着只会对不上）。</p>
+        </div>
+        <div class="sd-card">
+            <div class="sd-card-head"><span class="sd-card-title">细分（一拍拆成几格）</span><span class="sd-chip">${prepNos.length} 拍已排</span></div>
+            <p class="sd-note">细分只影响叙事节奏，<b>不改拍表</b>：一格一层楼，格走完这一拍照常落地。可以提前排还没到的拍，演到时自动生效。</p>
+            ${prepRows}
+            <div class="sd-row">
+                <button type="button" class="sd-btn sd-subdiv-beat" title="选一拍拆成几格（可以提前排还没到的拍）">细分一拍</button>
+                ${activeSubdiv ? '<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束当前细分</button>' : ''}
+            </div>
         </div>
         <div class="sd-card">
             <div class="sd-card-head"><span class="sd-card-title">节奏</span></div>
@@ -6394,6 +6425,19 @@ function renderMainTab() {
     host.querySelector('.sd-save-main')?.addEventListener('click', () => { void saveMainFromForm(); });
     host.querySelector('.sd-generate-chapter')?.addEventListener('click', () => { void openChapterDialog({ regenerate: true }); });
     host.querySelector('.sd-regen-rest')?.addEventListener('click', () => { void regenerateRemainingBeats(); });
+    // ★ 0.52.0：细分入口也放到主线页（跟「当前」页同一个弹窗、同一份数据）
+    host.querySelector('.sd-subdiv-beat')?.addEventListener('click', () => { void openSubdivDialog({ regenerate: false }); });
+    host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
+    host.querySelectorAll('.sd-drop-subdiv').forEach((button) => {
+        button.addEventListener('click', async () => {
+            const no = Math.round(toNumber(button.dataset.beat, 0));
+            if (!no) return;
+            const done = await dropSubdivEntry(no);
+            syncMainInjection();
+            render();
+            toast(done ? `已丢掉第 ${no} 拍的细分（拍表没动）。` : '这一拍本来就没有细分。', 'info');
+        });
+    });
     host.querySelectorAll('.sd-intensity').forEach((button) => {
         button.addEventListener('click', () => {
             settings().intensity = button.dataset.key;

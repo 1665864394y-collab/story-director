@@ -59,6 +59,8 @@ function fixture(overrides = {}) {
         },
         collectContextBlocks: async () => [], pinnedAskText: () => '',
         esc: String, BOOK_MODES: {}, ORACLE_WORLDINFO_MODES: {},
+        // ★ 0.52.0：applyChapter 会用到拍数上限
+        BEAT_MAX: 8, BEAT_MIN: 3,
     });
     const names = ['finishChapter', 'evaluateDirector', 'endInterludeNow', 'switchMode', 'rememberChapter',
         'rememberInterlude', 'archiveFinishedEpic', 'rememberRetiredEpic', 'epicIsArchived', 'ensureClosingChapter',
@@ -67,7 +69,9 @@ function fixture(overrides = {}) {
         // ★ 0.51.0：evaluateDirector 的落拍现在走 landMainBeat（普通换拍与「细分演完」共用）
         'landMainBeat',
         // ★ 0.52.0：细分表现在按拍号存，落拍时要把这一拍摘掉
-        'subdivRaw', 'subdivTableRaw', 'writeSubdivEntry', 'dropSubdivEntry'];
+        'subdivRaw', 'subdivTableRaw', 'writeSubdivEntry', 'dropSubdivEntry',
+        // ★ 0.52.0：重排剩下的拍时要丢掉那几拍旧的分镜
+        'applyChapter'];
     vm.runInContext('let evaluating = false, closingChapterTask = null;\n' + names.map(functionSource).join('\n'), context);
     return { context, s, main, epic, calls, notices, cancelled,
         switchChat: () => { scope = 'other'; }, generation: ok => { generated = ok; } };
@@ -327,4 +331,18 @@ test('细分演完：只摘掉这一拍的细分，别拍的预排不动', async
     await h.context.evaluateDirector();
     assert.equal(h.main[KEY_BEAT], 3, '只有一格的细分落完 → 这一拍落地');
     assert.ok(h.main[model.SUBDIV_TABLE][3], '第 3 拍的预排没被顺手清掉');
+});
+
+test('只重排剩下的拍：被重排那几拍的细分丢掉，已演过的保留', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[MAIN_BEATS].push('第三拍');
+    h.main[model.SUBDIV_TABLE] = {
+        1: { [model.SD.items]: ['旧一格'], [model.SD.current]: 1 },
+        2: { [model.SD.items]: ['旧二格'], [model.SD.current]: 1 },
+    };
+    // keep = 1 → 第 1 拍保住，从第 2 拍起重排
+    await h.context.applyChapter({ [MAIN_TITLE]: '当前章', [MAIN_BEATS]: ['新一拍', '新二拍', '新三拍'] }, { keep: 1 });
+    const table = h.main[model.SUBDIV_TABLE] || {};
+    assert.ok(table[1], '已演过的第 1 拍：细分保留');
+    assert.ok(!table[2], '被重排的第 2 拍：旧细分丢掉');
 });
