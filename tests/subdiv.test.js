@@ -111,3 +111,12 @@ test('renderSubdivSection：把主线那两套兜底（已落等换格 / 连着�
     assert.match(text, /本轮\*\*不要重演它\*\*/);
     assert.match(text, /必须换个写法/);
 });
+
+test('一格也是合法细分：只有一格时，落了这一拍就算落地', () => {
+    const one = { beat: 2, title: '只补一小步', items: ['她把茶推过来，等他自己开口'], current: 1 };
+    const text = renderSubdivSection(mainOf(), one).lines.join('\n');
+    assert.match(text, /只拆了这一格/);
+    assert.doesNotMatch(text, /这是第 1\/1 格/);
+    const step = subdivAdvance(one);
+    assert.equal(step.finished, true, '只有一格 → 落了就该推进父拍');
+});

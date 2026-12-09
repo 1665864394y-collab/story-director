@@ -2676,5 +2676,7 @@ export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItem
   lines.push(`　· 这一格真的发生了 → \`_.set('${PATH.main}.${KEY_BEAT_DONE}', true)\``);
   lines.push(`　　（**不要**自己去改 \`${KEY_BEAT}\`，也**不要**写「${SUBDIV}」里的任何字段：格号由插件推进）`);
   if (count > 1) lines.push(`　· 这是第 ${current}/${count} 格：**最后一格**落了之后，这一拍照常算落地，插件会接着推进本章的下一拍。`);
+  // 只拆了一格：这一格就是这一拍的全部，落了立刻回到下一拍（别让模型以为还有后续）。
+  else lines.push('　· 这一拍只拆了这一格：它落了，这一拍就算落地，插件会接着推进本章的下一拍。');
   return { lines, beat: beatNo, total, count, current };
 }

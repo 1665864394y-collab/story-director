@@ -65,7 +65,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.51.1';
+const VERSION = '0.51.2';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -351,9 +351,9 @@ const DEFAULT = {
      *
      * 用户提的：「一般一个节拍一层楼，但某个节拍一层楼写不完、或者写不细 ——
      * 想给某个节拍再做一个细分，拓展它，细分走完还能接上原本的节拍。」
-     * 这里是「默认几格」；弹窗里可以每次另选。上限与拍数同源（一格也是给人演的）。
+     * 这里是「默认几格」（2）；弹窗里可以每次另选 **1~6** —— 一格也是合法选择（只想补一个小步）。
      */
-    subdivCount: 3,
+    subdivCount: 2,
     /**
      * 一个**篇章**（一部完整的大故事）由几章组成。
      * 篇章的章表就是这个长度；写满这些章，这一部就收尾、换新的一部。
@@ -2826,7 +2826,7 @@ function buildSubdivSystemPrompt({ rejected = null } = {}) {
     const anchor = currentAnchor(main);
     const title = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
     const goal = String(unwrap(main[MAIN_GOAL]) ?? '').trim();
-    const budget = Math.max(2, Math.min(6, Math.round(toNumber(s.subdivCount, 3))));
+    const budget = Math.max(1, Math.min(6, Math.round(toNumber(s.subdivCount, 2))));
     const intensity = INTENSITIES[s.intensity] || INTENSITIES.normal;
 
     const lines = [
@@ -2849,7 +2849,7 @@ function buildSubdivSystemPrompt({ rejected = null } = {}) {
         '- **格与格要咬住**：前一格的结果是后一格的起点（因为 A 所以 B），不要写成几个平行的小片段。',
         '- **一格 = 一个场面里的一个回合**：不要在一格里写完三个场面；该给 {{user}} 回应的地方留出来。',
         '- **形状别重复**：不要把每一格都写成「有人来传话 → 他照做」。',
-        `- 一共 ${budget} 格左右（宁少勿多，2~${budget}），按演出顺序排列。`,
+        `- 一共 1~${budget} 格（**宁少勿多**：只想补一个小步就 1 格，要铺开就 ${budget} 格），按演出顺序排列。`,
         `- 整体节奏：${intensity.label}。`,
     ];
     if (rejected?.note) lines.push('', `⚠ 正文模型上一轮报了问题：${rejected.note}`);
@@ -4072,7 +4072,7 @@ async function generateSubdiv({ quiet = true, userText = '', force = false, crit
             return false;
         }
         const blocks = parseBlocks(raw, 'StorySubBeats');
-        const limit = Math.max(2, Math.min(6, Math.round(toNumber(settings().subdivCount, 3))));
+        const limit = Math.max(1, Math.min(6, Math.round(toNumber(settings().subdivCount, 2))));
         const subdiv = blocks.length ? subdivFromBlock(blocks[blocks.length - 1], { beat, limit }) : null;
         if (!subdiv) {
             reportBlockFailure('StorySubBeats', raw);
@@ -4349,7 +4349,7 @@ async function openSubdivDialog({ regenerate = false } = {}) {
     const beat = currentBeat(main);
     const target = beat <= beats.length ? String(unwrap(beats[beat - 1]) ?? '').trim() : '';
     const existing = subdivActive(main);
-    const count = Math.max(2, Math.min(6, Math.round(toNumber(s.subdivCount, 3))));
+    const count = Math.max(1, Math.min(6, Math.round(toNumber(s.subdivCount, 2))));
     const body = document.createElement('div');
     body.className = 'sd-subdiv-form';
     body.innerHTML = `
@@ -4367,8 +4367,8 @@ async function openSubdivDialog({ regenerate = false } = {}) {
             <span>朱批 —— 上一版细分<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 三格都在原地打转，没有往前推&#10;· 第一格就把事办完了，后面两格是硬凑&#10;· 跟这一拍没关系，写成了另一条线"></textarea>
         </label>
-        <label class="sd-dialog-field"><span>拆成几格（2~6）</span>
-            <input data-field="count" type="number" min="2" max="6" step="1" value="${esc(String(count))}">
+        <label class="sd-dialog-field"><span>拆成几格（1~6；默认 ${count}）</span>
+            <input data-field="count" type="number" min="1" max="6" step="1" value="${esc(String(count))}">
         </label>
         <p class="sd-dialog-hint">${regenerate ? '本次是<b>重新细分这一拍</b>' : '本次是<b>细分这一拍</b>'}　·　不想拆了就用面板上的「结束细分（回主线）」。<br>
         ${CRITIQUE_HINT}</p>
@@ -4390,7 +4390,7 @@ async function openSubdivDialog({ regenerate = false } = {}) {
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.fields && picked.fields.count !== undefined) {
-        const n = Math.max(2, Math.min(6, Math.round(toNumber(picked.fields.count, count))));
+        const n = Math.max(1, Math.min(6, Math.round(toNumber(picked.fields.count, count))));
         if (n !== s.subdivCount) { s.subdivCount = n; save(); }
     }
 
