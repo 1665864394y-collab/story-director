@@ -1,0 +1,538 @@
+/* 故事导演 · Story Director —— 与酒馆主题变量对齐的一套轻量样式 */
+
+/* 默认位置刻意错开其它扩展的悬浮球（常见的默认位置在左侧中部、约 50%）——两个球别叠在一起。
+   拖动之后位置会记住，两个插件互不影响。 */
+#story-director-bubble {
+    position: fixed;
+    left: 12px;
+    top: 66%;
+    z-index: 2147483100;
+    width: var(--sd-bubble-size, 52px);
+    height: var(--sd-bubble-size, 52px);
+    padding: 0;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.22));
+    border-radius: 50%;
+    background: var(--black30a, rgba(20, 22, 34, 0.72));
+    color: var(--SmartThemeBodyColor, #e8e6e0);
+    font: 600 16px/1 var(--mainFontFamily, sans-serif);
+    cursor: grab;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+    transition: transform 0.14s ease, box-shadow 0.14s ease;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    overflow: hidden;
+}
+
+#story-director-bubble:hover { transform: scale(1.06); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+#story-director-bubble[hidden] { display: none !important; }
+#story-director-bubble:active { cursor: grabbing; }
+#story-director-bubble .sd-bubble-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#story-director-bubble.is-text { font-size: calc(var(--sd-bubble-size, 52px) * 0.38); }
+
+#story-director-panel {
+    position: fixed;
+    left: 16px;
+    top: 72px;
+    z-index: 2147483200;
+    width: min(460px, calc(100vw - 24px));
+    max-height: min(78vh, 760px);
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    border-radius: 12px;
+    background: var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.94));
+    backdrop-filter: blur(12px);
+    color: var(--SmartThemeBodyColor, #eae8e4);
+    font-size: 13px;
+    line-height: 1.55;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+}
+
+#story-director-panel[hidden] { display: none; }
+
+#story-director-panel .sd-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    cursor: move;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    flex: 0 0 auto;
+}
+
+#story-director-panel .sd-title { font-weight: 700; letter-spacing: 0.02em; }
+#story-director-panel .sd-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 6px 10px 7px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    overflow-x: auto;
+    scrollbar-width: thin;
+    flex: 0 0 auto;
+}
+#so-story-director-btn[hidden],
+#story-director-panel .sd-tab[hidden] { display: none !important; }
+
+#story-director-panel .sd-tab {
+    flex: 0 0 auto;
+    min-width: 52px;
+    white-space: nowrap;
+}
+
+#story-director-panel .sd-tab,
+#story-director-panel .sd-btn,
+#story-director-panel .sd-close {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: var(--black30a, rgba(255, 255, 255, 0.06));
+    color: inherit;
+    border-radius: 7px;
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+#story-director-panel .sd-tab:hover,
+#story-director-panel .sd-btn:hover,
+#story-director-panel .sd-close:hover { background: rgba(140, 170, 220, 0.2); }
+#story-director-panel .sd-tab.is-active { background: rgba(140, 170, 220, 0.28); border-color: rgba(160, 190, 240, 0.6); font-weight: 600; }
+/* 破坏性按钮（清空篇章与主线）：红一点，别让人顺手点掉一整部 */
+#story-director-panel .sd-btn-danger { border-color: rgba(230, 120, 120, 0.55); color: #f0b4b4; }
+#story-director-panel .sd-btn-danger:hover { background: rgba(200, 80, 80, 0.28); border-color: rgba(240, 140, 140, 0.85); }
+/* ★ 0.32.0：导出弹窗里那段只读 Markdown，等宽字体、可滚动、别把弹窗撑爆 */
+dialog.sd-dialog .sd-log-text {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 220px;
+    max-height: 46vh;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre;
+    overflow: auto;
+}
+dialog.sd-dialog .sd-log-actions { display: flex; gap: 8px; margin-top: 8px; }
+#story-director-panel .sd-close { padding: 3px 8px; }
+
+#story-director-panel .sd-body {
+    padding: 10px 12px 14px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1 1 auto;
+}
+
+/* ★ 总开关：面板最上面那一条，切到哪个页都看得见（见 toggleMaster / renderPower）。
+   开 = 绿边；关 = 红边 + 淡底 —— 一眼就能看出插件此刻会不会自己调模型。
+   ⚠ sticky：长页（比如「设定」）往下滚时它要一直贴在顶上 —— 这个按钮的价值就在「随手能关」。
+   底色必须**接近不透明**，否则滚动的内容会从它后面透出来。 */
+#story-director-panel .sd-powerbar {
+    position: sticky;
+    top: -10px;                 /* 抵消 .sd-body 的 padding-top，贴住滚动区上沿 */
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid rgba(120, 200, 150, 0.5);
+    border-radius: 9px;
+    padding: 6px 9px;
+    flex: 0 0 auto;
+    background-color: var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.94));
+    background-image: linear-gradient(rgba(120, 200, 150, 0.12), rgba(120, 200, 150, 0.12));
+    backdrop-filter: blur(4px);
+}
+#story-director-panel .sd-powerbar.is-off {
+    border-color: rgba(220, 140, 140, 0.5);
+    background-image: linear-gradient(rgba(220, 140, 140, 0.11), rgba(220, 140, 140, 0.11));
+}
+#story-director-panel .sd-power {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    background: var(--black30a, rgba(255, 255, 255, 0.07));
+    color: inherit;
+    border-radius: 7px;
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    flex: 0 0 auto;
+    transition: background 0.14s ease, border-color 0.14s ease;
+}
+#story-director-panel .sd-power:hover { background: rgba(140, 170, 220, 0.22); }
+#story-director-panel .sd-powerbar:not(.is-off) .sd-power { border-color: rgba(120, 200, 150, 0.75); color: rgb(155, 225, 180); }
+#story-director-panel .sd-powerbar.is-off .sd-power { border-color: rgba(220, 140, 140, 0.6); color: rgb(230, 170, 170); }
+#story-director-panel .sd-power-dot { font-size: 13px; line-height: 1; }
+#story-director-panel .sd-power-hint { font-size: 11px; line-height: 1.45; opacity: 0.72; }
+
+/* ★ 「正在生成…」那一条（0.27.6）：紧贴总开关下面，也 sticky —— 生成时切到哪个页都看得见，
+   并且随时能点「中断」把这次请求掐掉。
+   转圈用纯 CSS（不引图标库）：一个圆环 + 一段亮色弧，转起来就有「在跑」的感觉。 */
+#story-director-panel .sd-busybar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 0 0 auto;
+    border: 1px solid rgba(230, 195, 130, 0.55);
+    border-radius: 9px;
+    padding: 5px 9px;
+    font-size: 12px;
+    background-color: var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.94));
+    background-image: linear-gradient(rgba(230, 195, 130, 0.13), rgba(230, 195, 130, 0.13));
+    backdrop-filter: blur(4px);
+}
+#story-director-panel .sd-busybar[hidden] { display: none; }
+#story-director-panel .sd-busybar b { font-weight: 700; }
+#story-director-panel .sd-busy-text { flex: 1 1 auto; min-width: 0; }
+#story-director-panel .sd-busy-meta { font-size: 11px; opacity: 0.7; flex: 0 0 auto; }
+#story-director-panel .sd-busy-spin {
+    flex: 0 0 auto;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 2px solid rgba(230, 195, 130, 0.28);
+    border-top-color: rgb(240, 210, 150);
+    animation: sd-spin 0.8s linear infinite;
+}
+#story-director-panel .sd-busy-stop { flex: 0 0 auto; padding: 3px 9px; }
+@keyframes sd-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    #story-director-panel .sd-busy-spin { animation-duration: 2.4s; }
+}
+
+/* 「关于」页：头像 + 作者 + 版本。刻意简单 —— 说明文档在 README 与「设定」页里。 */
+#story-director-panel .sd-about { text-align: center; }
+#story-director-panel .sd-about-avatar {
+    width: 96px;
+    height: 96px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    display: block;
+    margin: 4px auto 8px;
+}
+#story-director-panel .sd-about-name { font-size: 16px; font-weight: 700; margin: 0 0 2px; }
+#story-director-panel .sd-about-sub { font-size: 12.5px; margin: 0 0 6px; opacity: 0.9; }
+#story-director-panel .sd-about-note { font-size: 11.5px; opacity: 0.7; margin: 0; line-height: 1.5; }
+#story-director-panel .sd-about-link { text-decoration: none; display: inline-block; }
+
+#story-director-panel .sd-page { display: flex; flex-direction: column; gap: 10px; }
+#story-director-panel .sd-page[hidden] { display: none; }
+
+#story-director-panel .sd-card,
+#story-director-panel .sd-fold {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+    border-radius: 9px;
+    padding: 9px 11px;
+    background: rgba(255, 255, 255, 0.035);
+}
+
+#story-director-panel .sd-card-main { border-color: rgba(150, 180, 235, 0.4); background: rgba(120, 150, 210, 0.09); }
+#story-director-panel .sd-main-progress {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-height: 46px;
+    padding: 7px 10px;
+    border: 1px solid rgba(150, 180, 235, 0.35);
+    border-radius: 8px;
+    background: rgba(120, 150, 210, 0.08);
+}
+#story-director-panel .sd-main-progress-label { font-size: 12px; opacity: 0.72; margin-right: auto; }
+#story-director-panel .sd-main-progress strong { font-size: 24px; line-height: 1; font-weight: 700; }
+#story-director-panel .sd-main-progress-total { font-size: 13px; opacity: 0.62; }
+#story-director-panel .sd-card-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+#story-director-panel .sd-card-title { font-weight: 700; }
+
+#story-director-panel .sd-chip {
+    margin-left: auto;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    white-space: nowrap;
+}
+
+#story-director-panel .sd-chip.is-ok { border-color: rgba(120, 200, 150, 0.6); color: rgb(150, 220, 175); }
+#story-director-panel .sd-chip.is-off { border-color: rgba(220, 140, 140, 0.55); color: rgb(230, 165, 165); }
+#story-director-panel .sd-chip.is-busy { border-color: rgba(230, 195, 130, 0.65); color: rgb(240, 210, 150); animation: sd-busy 1.6s ease-in-out infinite; }
+@keyframes sd-busy { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+#story-director-panel .sd-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+#story-director-panel .sd-chips .sd-chip { margin-left: 0; }
+
+#story-director-panel .sd-sub { opacity: 0.75; font-size: 12px; margin: 0 0 5px; }
+#story-director-panel .sd-note { font-size: 11.5px; opacity: 0.7; margin: 6px 0 0; line-height: 1.5; }
+#story-director-panel .sd-empty { opacity: 0.6; font-size: 12px; margin: 4px 0; }
+
+#story-director-panel .sd-line { display: flex; gap: 7px; margin: 3px 0; font-size: 12.5px; }
+#story-director-panel .sd-line b { flex: 0 0 auto; opacity: 0.7; font-weight: 600; min-width: 40px; }
+#story-director-panel .sd-dim { opacity: 0.62; }
+
+#story-director-panel .sd-beats { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+#story-director-panel .sd-beat { font-size: 12.5px; padding: 2px 6px; border-radius: 5px; opacity: 0.82; }
+#story-director-panel .sd-beat.is-now { opacity: 1; background: rgba(150, 180, 235, 0.22); border-left: 3px solid rgba(170, 200, 250, 0.9); font-weight: 600; }
+
+#story-director-panel .sd-threads { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+#story-director-panel .sd-threads li { display: flex; gap: 8px; font-size: 12.5px; }
+#story-director-panel .sd-threads li span { opacity: 0.72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#story-director-panel .sd-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+#story-director-panel .sd-btn.is-active { background: rgba(140, 170, 220, 0.32); border-color: rgba(160, 190, 240, 0.7); font-weight: 600; }
+
+#story-director-panel .sd-field { display: flex; flex-direction: column; gap: 3px; margin: 6px 0; flex: 1 1 130px; }
+#story-director-panel .sd-field > span { font-size: 11.5px; opacity: 0.75; }
+#story-director-panel .sd-field-prompt { display: block; font-size: 11px; opacity: 0.65; line-height: 1.5; overflow-wrap: anywhere; }
+#story-director-panel .sd-field-directory .sd-field-prompt { margin-top: 6px; }
+
+#story-director-panel input[type="text"],
+#story-director-panel input[type="number"],
+#story-director-panel input:not([type]),
+#story-director-panel textarea,
+#story-director-panel select {
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.22);
+    color: inherit;
+    font: inherit;
+    font-size: 12.5px;
+    padding: 5px 7px;
+    resize: vertical;
+}
+
+#story-director-panel .sd-switch { display: flex; align-items: center; gap: 7px; font-size: 12.5px; margin: 4px 0; }
+#story-director-panel .sd-switch input { flex: 0 0 auto; }
+
+#story-director-panel .sd-item { border-top: 1px dashed var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12)); padding-top: 7px; margin-top: 7px; }
+#story-director-panel .sd-item:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
+#story-director-panel .sd-item-head { display: flex; align-items: baseline; gap: 8px; }
+
+#story-director-panel .sd-fold > summary { cursor: pointer; font-weight: 600; opacity: 0.85; }
+/* 会剧透的内容默认折起来（大高潮这类）—— 想看的自己点开，别在打开的瞬间被砸一脸 */
+#story-director-panel .sd-spoiler > summary { font-weight: 500; font-size: 11.5px; opacity: 0.62; }
+#story-director-panel .sd-spoiler[open] > summary { opacity: 0.85; }
+#story-director-panel .sd-fold-body { margin-top: 7px; }
+#story-director-panel .sd-log { margin-top: 6px; }
+#story-director-panel .sd-log > summary { cursor: pointer; font-size: 11.5px; opacity: 0.72; }
+
+#story-director-panel pre {
+    max-height: 220px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 11px;
+    line-height: 1.5;
+    margin: 5px 0 0;
+    padding: 7px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+}
+
+#story-director-panel .sd-status { font-size: 11.5px; opacity: 0.8; margin: 0; line-height: 1.7; }
+
+#story-director-panel code {
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 11.5px;
+    background: rgba(0, 0, 0, 0.25);
+    padding: 0 3px;
+    border-radius: 3px;
+}
+
+/* 故事神谕插件模式里的那条状态栏 */
+.sd-bar-now { font-size: 12px; opacity: 0.85; }
+.sd-bar-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sd-bar-btn {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    border-radius: 7px;
+    padding: 4px 9px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.sd-bar-btn:hover { background: rgba(140, 170, 220, 0.22); }
+
+@media (max-width: 640px) {
+    #story-director-panel { width: calc(100vw - 16px); left: 8px; max-height: 72vh; }
+    #story-director-panel .sd-head { padding: 8px 10px; }
+    #story-director-panel .sd-tabs { padding-inline: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #story-director-bubble { transition: none; }
+    #story-director-bubble:hover { transform: none; }
+}
+
+/* ────────────────────────────────────────────────────────────
+   「手动定纲」弹窗。
+   ⚠ 它挂在 document.body 上（原生 <dialog>），**不在** #story-director-panel 里面，
+   所以上面那些 .sd-btn / .sd-field 的规则够不到它，这里必须另写一套。
+   ──────────────────────────────────────────────────────────── */
+dialog.sd-dialog {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    border-radius: 12px;
+    padding: 0;
+    width: min(560px, calc(100vw - 32px));
+    max-height: min(86vh, 760px);
+    background: var(--SmartThemeBlurTintColor, rgba(24, 26, 34, 0.97));
+    color: var(--SmartThemeBodyColor, #eae8e4);
+    font-size: 13px;
+    overflow: hidden;
+}
+dialog.sd-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+
+dialog.sd-dialog .sd-dialog-box { display: flex; flex-direction: column; max-height: inherit; }
+
+dialog.sd-dialog .sd-dialog-head {
+    padding: 11px 14px;
+    font-weight: 700;
+    font-size: 13.5px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+}
+
+dialog.sd-dialog .sd-dialog-body { padding: 12px 14px; overflow-y: auto; }
+
+dialog.sd-dialog .sd-dialog-actions {
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end;
+    padding: 10px 14px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+}
+
+dialog.sd-dialog .sd-btn {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background: var(--black30a, rgba(255, 255, 255, 0.06));
+    color: inherit;
+    border-radius: 7px;
+    padding: 6px 12px;
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+}
+dialog.sd-dialog .sd-btn:hover { background: rgba(140, 170, 220, 0.2); }
+dialog.sd-dialog .sd-btn-primary {
+    background: rgba(140, 170, 220, 0.3);
+    border-color: rgba(160, 190, 240, 0.65);
+    font-weight: 600;
+}
+dialog.sd-dialog .sd-btn-primary:hover { background: rgba(140, 170, 220, 0.42); }
+
+dialog.sd-dialog .sd-dialog-field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; flex: 1 1 160px; }
+dialog.sd-dialog .sd-dialog-field > span { font-size: 11.5px; opacity: 0.78; }
+dialog.sd-dialog .sd-dialog-field textarea,
+dialog.sd-dialog .sd-dialog-field select,
+dialog.sd-dialog .sd-dialog-field input {
+    font: inherit; font-size: 12.5px;
+    color: inherit;
+    background: var(--black30a, rgba(0, 0, 0, 0.25));
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    border-radius: 7px;
+    padding: 6px 8px;
+    resize: vertical;
+}
+dialog.sd-dialog .sd-dialog-row { display: flex; flex-wrap: wrap; gap: 10px; }
+dialog.sd-dialog .sd-dialog-note {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(140, 170, 220, 0.12);
+    font-size: 12px;
+    line-height: 1.55;
+}
+dialog.sd-dialog .sd-dialog-hint { margin: 10px 0 0; font-size: 11.5px; opacity: 0.7; }
+/* 📌「已钉住的要求」提示条：让用户一眼看到自己写的要求还在（不会被重生成覆盖） */
+dialog.sd-dialog .sd-dialog-pin {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border-left: 3px solid rgba(230, 190, 120, 0.75);
+    background: rgba(230, 190, 120, 0.12);
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* 篇章页：章内容旁边的进度提示 */
+.sd-epic-progress {
+    display: block;
+    margin: 2px 0 4px;
+    font-size: 12px;
+    opacity: .75;
+}
+
+#story-director-coop-panel{position:fixed;z-index:31000;inset:6vh max(12px,calc((100vw - 760px)/2)) auto;max-height:88vh;width:min(760px,calc(100vw - 24px));color:var(--SmartThemeBodyColor,#eee);background:var(--SmartThemeBlurTintColor,#20202bef);border:1px solid #a778a8;border-radius:14px;box-shadow:0 16px 64px #0008;backdrop-filter:blur(16px);overflow:hidden;font-size:15px}
+#story-director-coop-panel[hidden]{display:none!important}
+#story-director-coop-panel.sdc-embedded{position:static;inset:auto;z-index:auto;width:100%;max-height:none;border:0;border-radius:0;box-shadow:none;backdrop-filter:none;background:transparent;overflow:visible;font-size:inherit}
+#story-director-coop-panel.sdc-embedded nav{padding:0 0 10px;flex-wrap:wrap}
+#story-director-coop-panel.sdc-embedded .sdc-body{max-height:none;overflow:visible;padding:0}
+#story-director-coop-panel header{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid #a778a855}
+#story-director-coop-panel nav{display:flex;gap:6px;padding:10px 14px;overflow-x:auto;border-bottom:1px solid #a778a833}
+#story-director-coop-panel button{padding:7px 12px;border-radius:8px;border:1px solid #a778a866;background:#a778a81a;color:inherit;cursor:pointer}
+#story-director-coop-panel button[aria-pressed=true]{background:#a778a855}
+#story-director-coop-panel button:disabled{opacity:.45;cursor:not-allowed}
+#story-director-coop-panel .sdc-body{overflow:auto;max-height:calc(88vh - 115px);padding:14px 18px}
+#story-director-coop-panel .sdc-card{margin:12px 0;padding:14px;border:1px solid #a778a84d;border-radius:10px;background:#0002}
+#story-director-coop-panel .sdc-row{display:flex;justify-content:space-between;gap:12px}
+#story-director-coop-panel label{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:9px 0}
+#story-director-coop-panel input:not([type=checkbox]),#story-director-coop-panel select,#story-director-coop-panel textarea{max-width:100%;padding:7px;border:1px solid #a778a866;border-radius:7px;color:inherit;background:#171721}
+#story-director-coop-panel textarea{width:100%;resize:vertical}
+#story-director-coop-panel input::placeholder,#story-director-coop-panel textarea::placeholder{color:#96939d;opacity:1}
+#story-director-coop-panel .sdc-field-help{color:inherit;opacity:.65;font-size:.88em;line-height:1.5;margin-top:3px}
+#story-director-coop-panel p{margin:9px 0;line-height:1.65;overflow-wrap:anywhere}
+#story-director-coop-panel .sdc-lock{color:#e4bd82}
+#story-director-coop-panel .sdc-warning{padding:10px;border:1px solid #e4bd8277;border-radius:8px;color:#efd2a5}
+#story-director-coop-panel .sdc-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+#story-director-coop-panel details{margin:12px 0}
+#story-director-coop-panel summary{cursor:pointer}
+#story-director-coop-panel .sdc-rank-choice{min-width:0;margin:14px 0;padding:0;border:0}
+#story-director-coop-panel .sdc-rank-choice legend{padding:0;margin-bottom:8px;font-weight:600}
+#story-director-coop-panel .sdc-rank-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#story-director-coop-panel .sdc-rank-option{position:relative;justify-content:center;min-height:76px;margin:0;padding:10px 6px;box-sizing:border-box;text-align:center;border:1px solid #a778a866;border-radius:10px;background:#a778a814;cursor:pointer;touch-action:manipulation}
+#story-director-coop-panel .sdc-rank-option input[type=radio]{position:absolute;width:1px;height:1px;margin:0;padding:0;opacity:0}
+#story-director-coop-panel .sdc-rank-option span{min-width:0}
+#story-director-coop-panel .sdc-rank-option strong{display:block;font-size:1.15em}
+#story-director-coop-panel .sdc-rank-option small{display:block;margin-top:5px;font-size:.78em;line-height:1.4;opacity:.75;overflow-wrap:anywhere}
+#story-director-coop-panel .sdc-rank-option:has(input:checked){border-color:#a778a8;background:#a778a855;box-shadow:inset 0 0 0 1px #a778a8}
+#story-director-coop-panel .sdc-rank-option:focus-within{outline:2px solid var(--SmartThemeQuoteColor,#d6b0d9);outline-offset:2px}
+#story-director-coop-panel .sdc-rank-choice~button{min-height:44px}
+#story-director-coop-panel .sdc-disclosure>summary{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;min-height:48px;padding:12px 14px;border:1px solid #a778a88c;border-radius:10px;background:#a778a824;color:inherit;font-weight:600;line-height:1.4;list-style:none;touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:#a778a840}
+#story-director-coop-panel .sdc-disclosure>summary::-webkit-details-marker{display:none}
+#story-director-coop-panel .sdc-disclosure>summary::marker{content:""}
+#story-director-coop-panel .sdc-disclosure-icon{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#story-director-coop-panel .sdc-disclosure-label{flex:1;min-width:0;overflow-wrap:anywhere}
+#story-director-coop-panel .sdc-disclosure-indicator{display:inline-flex;align-items:center;gap:8px;flex:none;font-size:.85em;font-weight:400;opacity:.75}
+#story-director-coop-panel .sdc-disclosure-indicator::before{content:"展开"}
+#story-director-coop-panel .sdc-disclosure-indicator::after{content:"";width:7px;height:7px;margin-top:-4px;border-right:2px solid;border-bottom:2px solid;transform:rotate(45deg)}
+#story-director-coop-panel .sdc-disclosure[open]>.sdc-disclosure-trigger{border-color:#a778a8;background:#a778a83d}
+#story-director-coop-panel .sdc-disclosure[open]>.sdc-disclosure-trigger .sdc-disclosure-indicator::before{content:"收起"}
+#story-director-coop-panel .sdc-disclosure[open]>.sdc-disclosure-trigger .sdc-disclosure-indicator::after{margin-top:4px;transform:rotate(225deg)}
+#story-director-coop-panel .sdc-disclosure>summary:active{background:#a778a855}
+#story-director-coop-panel .sdc-disclosure>summary:focus-visible{outline:2px solid var(--SmartThemeQuoteColor,#d6b0d9);outline-offset:3px}
+#story-director-coop-panel .sdc-disclosure>form{padding-top:6px}
+#story-director-coop-panel .sdc-disclosure>form button{min-height:44px}
+@media(hover:hover){#story-director-coop-panel .sdc-disclosure>summary:hover{border-color:#a778a8;background:#a778a83d}}
+#story-director-coop-panel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}
+@media(max-width:600px){#story-director-coop-panel{inset:12px 12px auto;max-height:calc(100dvh - 24px)}#story-director-coop-panel .sdc-body{max-height:calc(100dvh - 145px);padding:12px}#story-director-coop-panel nav button{white-space:nowrap}}
+
+#story-director-panel .sd-coop-only-control { display: flex; align-items: center; gap: 8px; padding: 10px; flex-wrap: wrap; }
