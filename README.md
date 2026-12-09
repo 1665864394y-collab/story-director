@@ -1,3 +1,27 @@
+# 故事导演（自用）
+
+> 本仓库是 [SnowIII/story-director](https://github.com/SnowIII/story-director)（**MIT**）的**自用副本**：
+> 代码与上游 **v0.49.4**（commit `380d3c5`）一致，仅 `manifest.json` 的「显示名 / 作者 / 自动更新」不同。
+> 版权归原作者（见 [LICENSE](LICENSE)）。二次修改记录见 [自用说明.md](自用说明.md)。
+
+## 一键安装
+
+1. 打开 SillyTavern → **扩展（Extensions）** → **Install extension**
+2. URL 填 `https://github.com/1665864394y-collab/story-director`，分支留空，点 Install
+3. 刷新页面（F5）→ 在扩展列表里勾选 **故事导演（自用）**
+
+**前置条件（缺一不可）**：角色卡自带 MVU 变量脚本；并装好
+[酒馆助手 JS-Slash-Runner](https://github.com/N0VI028/JS-Slash-Runner)、
+[MagVarUpdate](https://github.com/MagicalAstrogy/MagVarUpdate)、
+[故事神谕 Story Oracle](https://github.com/namelessone88/story-oracle)。
+
+> ⚠ **不要和官方版同时启用**：两者共用世界书《故事导演》与 `stat_data.故事导演` 命名空间，
+> 同时开会抢同一份状态，并且双份调用模型。
+
+---
+
+## 上游使用说明（原文，未改动）
+
 > v0.48.2 修掉一条死路：Coop Rank 事件演到收束、但剧情没按原计划走（原定目标已不可能达成）时，原来只能删角色。收束阶段多一颗「按实际剧情收束」——按正文实际发生的事写这一阶归档，正常加一阶并解锁；证据仍须引正文，常规路径不变。
 
 > v0.46.0 主线大纲逐拍保存「剧情锚点」；在「设置 → 注入」勾选「大纲遵循强化」后，要求正文模型结合人物动机、既有设定与因果关系，主动设计合理剧情来实现当前拍锚点。默认关闭，不增加独立模型调用。
