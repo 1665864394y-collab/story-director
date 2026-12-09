@@ -1,7 +1,7 @@
 # 故事导演（自用）
 
 > 本仓库是 [SnowIII/story-director](https://github.com/SnowIII/story-director)（**MIT**）的**自用副本**：
-> 基于上游 **v0.49.4**（commit `380d3c5`），当前版本 **v0.50.0** —— 显示名/作者/自动更新改过，
+> 基于上游 **v0.49.4**（commit `380d3c5`），当前版本 **v0.55.1** —— 显示名/作者/自动更新改过，
 > 并加了自己的改动（间章「带意见的重生成」等，见 [自用说明.md](自用说明.md) 与 [CHANGELOG](CHANGELOG.md)）。
 > 版权归原作者（见 [LICENSE](LICENSE)）。
 
