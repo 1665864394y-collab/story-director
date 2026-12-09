@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.55.1';
+const VERSION = '0.56.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -6275,8 +6275,8 @@ function renderNowTab() {
                 <button type="button" class="sd-btn sd-subdiv-beat" title="一拍一层楼写不细 / 写不完：先分析这一拍，再把它展开成几段（一段一层楼，允许补新细节）；也可以提前给还没演到的拍排好，演到时自动生效" ${beat <= beats.length ? '' : 'disabled'}>${subdiv ? '重新细分这一拍' : '细分一拍'}</button>
                 ${subdiv ? `<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束细分（回主线）</button>` : ''}
                 <button type="button" class="sd-btn sd-force-open" title="跳过等待，现在就定篇章 + 开第一章">立刻开篇</button>
-                <button type="button" class="sd-btn sd-next-beat" title="正文模型忘了写「本拍已落」时，手动把它推进一拍">手动推进一拍</button>
-                <button type="button" class="sd-btn sd-prev-beat" title="这一拍演歪了 / 演早了：退回上一拍重演（拍号 -1，清掉「已落」）">退回一拍</button>
+                <button type="button" class="sd-btn sd-next-beat" title="${subdiv ? '正文模型忘了写「本拍已落」时，手动推进一段（最后一段推完，这一拍就落地）' : '正文模型忘了写「本拍已落」时，手动把它推进一拍'}">${subdiv ? '手动推进一段' : '手动推进一拍'}</button>
+                <button type="button" class="sd-btn sd-prev-beat" title="${subdiv ? '这一段演歪了 / 演早了：退回上一段重演（段号 -1）；已经在第 1 段就退回上一拍' : '这一拍演歪了 / 演早了：退回上一拍重演（拍号 -1，清掉「已落」）'}">${subdiv ? '退回一段' : '退回一拍'}</button>
                 <button type="button" class="sd-btn sd-finish-chapter" title="这一章演够了：标成收尾，之后自动换章或进间章">本章收尾</button>
                 <button type="button" class="sd-btn sd-start-interlude" title="主线收尾后的间隙演一段日常（不要求跑完）；点开可以先写要求">开一段间章</button>
             </div>`}
@@ -6332,6 +6332,9 @@ function renderNowTab() {
         void openSubdivDialog({ regenerate: !!subdivActive(mainState()) });
     });
     host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
+    // ★ 0.56.0：细分生效时，「推进一拍 / 退回一拍」这两颗按钮就是推进/退回一段
+    host.querySelector('.sd-next-seg')?.addEventListener('click', () => { void manualAdvanceBeat(); });
+    host.querySelector('.sd-prev-seg')?.addEventListener('click', () => { void manualRewindBeat(); });
     host.querySelector('.sd-next-beat')?.addEventListener('click', () => {
         void manualAdvanceBeat();
     });
@@ -6435,7 +6438,9 @@ function renderMainTab() {
             ${prepRows}
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-subdiv-beat" title="选一拍：先分析它，再展开成几段（可以提前排还没到的拍）">细分一拍</button>
-                ${activeSubdiv ? '<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束当前细分</button>' : ''}
+                ${activeSubdiv ? `<button type="button" class="sd-btn sd-next-seg" title="正文模型忘了写「本拍已落」时，手动推进一段（最后一段推完，这一拍就落地）">手动推进一段</button>
+                <button type="button" class="sd-btn sd-prev-seg" title="这一段演歪了 / 演早了：退回上一段重演；已经在第 1 段就退回上一拍">退回一段</button>
+                <button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束当前细分</button>` : ''}
             </div>
         </div>
         <div class="sd-card">
@@ -6453,6 +6458,9 @@ function renderMainTab() {
     // ★ 0.52.0：细分入口也放到主线页（跟「当前」页同一个弹窗、同一份数据）
     host.querySelector('.sd-subdiv-beat')?.addEventListener('click', () => { void openSubdivDialog({ regenerate: false }); });
     host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
+    // ★ 0.56.0：细分生效时，「推进一拍 / 退回一拍」这两颗按钮就是推进/退回一段
+    host.querySelector('.sd-next-seg')?.addEventListener('click', () => { void manualAdvanceBeat(); });
+    host.querySelector('.sd-prev-seg')?.addEventListener('click', () => { void manualRewindBeat(); });
     host.querySelectorAll('.sd-drop-subdiv').forEach((button) => {
         button.addEventListener('click', async () => {
             const no = Math.round(toNumber(button.dataset.beat, 0));
@@ -7422,12 +7430,14 @@ async function manualRewindBeat() {
     const subdiv = subdivActive(main);
     if (subdiv && subdiv.current > 1) {
         const back = Math.max(1, subdiv.current - 1);
-        await patchMain({ [SUBDIV]: {
-            [SD.beat]: subdiv.beat,
-            [SD.title]: subdiv.title,
-            [SD.items]: subdiv.items,
-            [SD.current]: back,
-        }, [KEY_BEAT_DONE]: false });
+        // ★ 0.56.0：写进**细分表**（以前写的是 0.51 的老字段 `细分`，表里那份不会被覆盖 → 退回一段点了没反应）。
+        await writeSubdivEntry(subdiv.beat, {
+            title: subdiv.title,
+            plan: subdiv.plan,
+            items: subdiv.items,
+            current: back,
+        });
+        await patchMain({ [KEY_BEAT_DONE]: false });
         const rt0 = settings().run;
         markBeatTurn(rt0);
         rt0.focusBeatSince = aiMessageCount();

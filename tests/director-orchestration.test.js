@@ -71,7 +71,9 @@ function fixture(overrides = {}) {
         // ★ 0.52.0：细分表现在按拍号存，落拍时要把这一拍摘掉
         'subdivRaw', 'subdivTableRaw', 'writeSubdivEntry', 'dropSubdivEntry',
         // ★ 0.52.0：重排剩下的拍时要丢掉那几拍旧的分镜
-        'applyChapter'];
+        'applyChapter',
+        // ★ 0.56.0：手动推进 / 退回（细分时按段走）
+        'manualAdvanceBeat', 'manualRewindBeat'];
     vm.runInContext('let evaluating = false, closingChapterTask = null;\n' + names.map(functionSource).join('\n'), context);
     return { context, s, main, epic, calls, notices, cancelled,
         switchChat: () => { scope = 'other'; }, generation: ok => { generated = ok; } };
@@ -345,4 +347,39 @@ test('只重排剩下的拍：被重排那几拍的细分丢掉，已演过的�
     const table = h.main[model.SUBDIV_TABLE] || {};
     assert.ok(table[1], '已演过的第 1 拍：细分保留');
     assert.ok(!table[2], '被重排的第 2 拍：旧细分丢掉');
+});
+
+test('细分：手动推进一段（父拍不动）', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[model.SUBDIV_TABLE] = { 2: { [model.SD.title]: '展开', [model.SD.items]: ['甲', '乙'], [model.SD.current]: 1 } };
+    await h.context.manualAdvanceBeat();
+    assert.equal(h.main[model.SUBDIV_TABLE][2][model.SD.current], 2, '切到第 2 段');
+    assert.equal(h.main[KEY_BEAT], 2, '父拍不动');
+});
+
+test('细分：手动推进最后一段 → 这一拍落地，进入下一拍', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[MAIN_BEATS].push('第三拍');
+    h.main[model.SUBDIV_TABLE] = { 2: { [model.SD.items]: ['甲', '乙'], [model.SD.current]: 2 } };
+    await h.context.manualAdvanceBeat();
+    assert.equal(h.main[KEY_BEAT], 3, '最后一段推完 → 下一拍');
+});
+
+test('细分：手动退回一段（段号 -1）', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[model.SUBDIV_TABLE] = { 2: { [model.SD.items]: ['甲', '乙', '丙'], [model.SD.current]: 3 } };
+    await h.context.manualRewindBeat();
+    assert.equal(h.main[model.SUBDIV_TABLE][2][model.SD.current], 2, '退回第 2 段');
+    assert.equal(h.main[KEY_BEAT], 2);
+});
+
+test('细分：在第 1 段退回 → 退回上一拍，且那一拍从第 1 段重演', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[model.SUBDIV_TABLE] = {
+        1: { [model.SD.items]: ['甲', '乙'], [model.SD.current]: 2 },
+        2: { [model.SD.items]: ['丙', '丁'], [model.SD.current]: 1 },
+    };
+    await h.context.manualRewindBeat();
+    assert.equal(h.main[KEY_BEAT], 1, '退回第 1 拍');
+    assert.equal(h.main[model.SUBDIV_TABLE][1][model.SD.current], 1, '第 1 拍从第 1 段重演');
 });
