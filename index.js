@@ -65,7 +65,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.51.0';
+const VERSION = '0.51.1';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -1907,7 +1907,12 @@ function buildInjection(live = null) {
             //   叠着会同时摆出「整拍」和「这一格」两套落拍说明，模型两边都照抄。
             const subdiv = subdivActive(main);
             mainLines = subdiv
-                ? renderSubdivSection(main, subdiv, { banUserAction: ban }).lines
+                ? renderSubdivSection(main, subdiv, {
+                    banUserAction: ban,
+                    // 「这一格落了在等下一格」/「这一格连着演了几轮没落」—— 与主线块同一套兜底
+                    landedHold: s.run?.landedHold || '',
+                    focusStale: s.run.focusStale || '',
+                }).lines
                 : renderMainSection(main, {
                 maxBeats: BEAT_MAX, root, banUserAction: ban, focusStale: s.run.focusStale,
                 landedHold: s.run?.landedHold || '',
@@ -5292,6 +5297,12 @@ async function evaluateDirector({ live = null, reply } = {}) {
 
         const beat = currentBeat(main);
         const total = beats.length;
+        // ★ 0.51.0：细分生效时，「这一拍」在注入里其实指的是**这一格** ——
+        //   卡住提醒与「已落等换拍」的措辞都要跟着说格，否则模型对不上号。
+        const subdivHere = subdivActive(main);
+        const unitLabel = subdivHere
+            ? `第 ${beat} 拍第 ${Math.min(subdivHere.current, subdivHere.items.length)} 格`
+            : `第 ${beat} 拍`;
 
         // ★ 同一拍已经连着注入好几轮了吗？（正文模型没回报「本拍已落」时，注入块会和上一轮几乎一模一样 ——
         //   提示词如此相似，模型写出高度相似甚至复读的话是**可预期的**。见 buildInjection 里那段叮嘱。）
@@ -5308,7 +5319,7 @@ async function evaluateDirector({ live = null, reply } = {}) {
                 rt.focusBeatSince = count;              // 换拍（或首次）→ 重新开始计时
                 save();
             } else if (!landed && count - since >= FOCUS_STALE_REPLIES) {
-                const want = `第 ${beat} 拍已经连着演了 ${count - since} 轮还没落地`;
+                const want = `${unitLabel}已经连着演了 ${count - since} 轮还没落地`;
                 if (rt.focusStale !== want) {
                     rt.focusStale = want;
                     if (count - since === FOCUS_STALE_REPLIES) {
@@ -5373,7 +5384,7 @@ async function evaluateDirector({ live = null, reply } = {}) {
                 // ★ 0.27.12：这一拍**已经落了**，只是按刹车（minReplies > 1）还在等。
                 //   注入必须**说清这件事**：本轮写余波，不要重演；并把那句假的「还没落地」摘掉。
                 rt.focusStale = '';
-                rt.landedHold = `第 ${beat} 拍`;
+                rt.landedHold = unitLabel;
                 save();
                 syncMainInjection();
             }

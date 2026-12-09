@@ -2622,7 +2622,7 @@ export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
  * 细分时给正文的注入块（**替换** renderMainSection，而不是叠在它后面）：
  * 后面没轮到的格一律不注入 —— 与主线「只给 ▶ 那一拍」同一条纪律（防编排泄漏）。
  */
-export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItems = 8 } = {}) {
+export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItems = 8, landedHold = '', focusStale = '' } = {}) {
   // 两种形状都接：`subdivOf` / `subdivActive` 给的是归一化对象（beat/title/items/current），
   // 存档里那份用的是中文字段名（见 SD）。这里统一成前者，调用方不用记两套键。
   const sd = rawSd && Array.isArray(rawSd.items) ? rawSd : subdivOf({ [SUBDIV]: rawSd });
@@ -2656,6 +2656,21 @@ export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItem
   );
   if (banUserAction) {
     lines.push('　**不要替 {{user}} 说话、做事、下决定**，也不要写「等他…之后再…」把剧情挂在他的反应上；把局面摆到他面前。');
+  }
+  // ★ 与主线同款的两条兜底：这一格落了但按刹车在等 / 这格连着演了好几轮还没落。
+  //   细分块替换了主线块，如果不把这两句带过来，「写细」模式里就少了防复读与防重演的那层提示。
+  if (landedHold) {
+    lines.push(
+      `✅ **这一格已经落了**（插件按节奏再进下一格）—— 本轮**不要重演它**：`,
+      '　　写它留下的**余波**：别人的反应、被谁看见了、关系挪了一格；或者为下一格铺一步。',
+    );
+  }
+  if (focusStale) {
+    lines.push(
+      `　⚠ **${focusStale}** —— 说明你还没回报「这一格已经落地」，或者它确实还没发生。`,
+      '　　这一轮**必须换个写法**：不要重复上一轮用过的同一句话、同一个动作、同一个场景开头。',
+      '　　**绝对不要**把上一轮那段对话换个词再说一遍 —— 那是复读，读者一眼就看得出来。',
+    );
   }
   lines.push('落拍回报（写进变量；**只在这一格真的写进正文之后写**）：');
   lines.push(`　· 这一格真的发生了 → \`_.set('${PATH.main}.${KEY_BEAT_DONE}', true)\``);

@@ -101,3 +101,13 @@ test('renderSubdivSection：格号说对，且只有走到最后一格时才报�
     // 「最后一格落了 → 这一拍算落地」这句每一格都该说（模型提前知道整条路怎么收）
     assert.match(first, /最后一格/);
 });
+
+test('renderSubdivSection：把主线那两套兜底（已落等换格 / 连着几轮没落）带进细分块', () => {
+    const text = renderSubdivSection(mainOf(), normOf({ current: 2 }), {
+        landedHold: '第 2 拍第 2 格',
+        focusStale: '第 2 拍第 2 格已经连着演了 3 轮还没落地',
+    }).lines.join('\n');
+    assert.match(text, /这一格已经落了/);
+    assert.match(text, /本轮\*\*不要重演它\*\*/);
+    assert.match(text, /必须换个写法/);
+});
