@@ -96,11 +96,11 @@ test('renderSubdivSection：也能直接吃存档里那份（中文字段名）'
 test('renderSubdivSection：格号说对，且只有走到最后一格时才报「3/3」', () => {
     const first = renderSubdivSection(mainOf(), normOf({ current: 1 })).lines.join('\n');
     const last = renderSubdivSection(mainOf(), normOf({ current: 3 })).lines.join('\n');
-    assert.match(first, /第 1\/3 步/);
-    assert.doesNotMatch(first, /第 3\/3 步/);
-    assert.match(last, /第 3\/3 步/);
+    assert.match(first, /第 1\/3 段/);
+    assert.doesNotMatch(first, /第 3\/3 段/);
+    assert.match(last, /第 3\/3 段/);
     // 「最后一格落了 → 这一拍算落地」这句每一格都该说（模型提前知道整条路怎么收）
-    assert.match(first, /最后一步/);
+    assert.match(first, /最后一段/);
 });
 
 test('renderSubdivSection：把主线那两套兜底（已落等换格 / 连着几轮没落）带进细分块', () => {
@@ -108,18 +108,18 @@ test('renderSubdivSection：把主线那两套兜底（已落等换格 / 连着�
         landedHold: '第 2 拍第 2 格',
         focusStale: '第 2 拍第 2 格已经连着演了 3 轮还没落地',
     }).lines.join('\n');
-    assert.match(text, /这一步已经落了/);
+    assert.match(text, /这一段已经落了/);
     assert.match(text, /本轮\*\*不要重演它\*\*/);
     assert.match(text, /必须换个写法/);
 });
 
-test('一步也是合法细分：只有一步时，落了这一拍就算落地', () => {
+test('一段也是合法细分：只展开一段时，落了这一拍就算落地', () => {
     const one = { beat: 2, title: '只补一小步', items: ['她把茶推过来，等他自己开口'], current: 1 };
     const text = renderSubdivSection(mainOf(), one).lines.join('\n');
-    assert.match(text, /只拆了这一步/);
-    assert.doesNotMatch(text, /这是第 1\/1 步/);
+    assert.match(text, /只展开成这一段/);
+    assert.doesNotMatch(text, /这是第 1\/1 段/);
     const step = subdivAdvance(one);
-    assert.equal(step.finished, true, '只有一格 → 落了就该推进父拍');
+    assert.equal(step.finished, true, '只有一段 → 落了就该推进父拍');
 });
 
 test('细分朱批的措辞不会叠成「上一版这一拍的上一版细分」', () => {
