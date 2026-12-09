@@ -63,7 +63,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.49.4';
+const VERSION = '0.50.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -482,6 +482,21 @@ const DEFAULT = {
         // ★ 0.33.0：支线 / 插曲也有自己的钉住要求（以前它们会错拿章节那份 —— 串味）。
         threadPin: '',
         interludePin: '',
+        /**
+         * ★ 0.50.0：「间章」（与主线互斥的那一幕）也有自己的钉住要求。
+         *
+         * 以前它和「插曲」共用 interludePin —— 在间章弹窗里写的「这一段别赶路」会串到
+         * 不占幕的小插曲上，反过来也一样。两者是不同的东西，钉子也该分开放。
+         * 生命周期同 chapterPin：跟**这一段间章**走，间章标题一变就自动清（见 syncGapPin）。
+         */
+        gapPin: '',
+        gapPinFor: '',
+        /**
+         * ★ 0.50.0：刚在弹窗里钉了间章要求、还没生成出那一段 → true。
+         * 生成成功后把 `gapPinFor` 改成**新那一段**的标题（见 applyInterludeChapter），
+         * 这样「记住它」不会在重生成换标题的那一瞬间被当成「换了一段」自动清掉。
+         */
+        gapPinPending: false,
         /** 上一次换拍时的 AI 回复数。 */
         beatAt: 0,
         /** 该轮的回报已使用；与 beatAt 分开，真实删楼时可以单独放开最短间隔。 */
@@ -2450,9 +2465,26 @@ function pinnedAskText(task) {
     if (task === 'epic') return String(s.run.epicPin || '').trim();
     // ★ 0.33.0：支线 / 插曲各有自己的那份 —— 以前 task='thread' 会掉到下面拿走**章节**的要求。
     if (task === 'thread') return String(s.run.threadPin || '').trim();
-    if (task === 'side' || task === 'interlude') return String(s.run.interludePin || '').trim();
+    if (task === 'side') return String(s.run.interludePin || '').trim();
+    // ★ 0.50.0：间章单独一份钉子（跟这一段间章走，见 syncGapPin）。
+    if (task === 'interlude') { syncGapPin(); return String(s.run.gapPin || '').trim(); }
     syncChapterPin();
     return String(s.run.chapterPin || '').trim();
+}
+
+/** 间章换了（标题变了）→ 自动清掉上一段间章钉住的要求（并保存）。 */
+function syncGapPin() {
+    const s = settings();
+    if (!s.run.gapPin) return false;
+    // 正等着生成那一段（弹窗刚钉下的）—— 这会儿标题还没变，不该清。
+    if (s.run.gapPinPending) return false;
+    const title = String(unwrap(interludeChapterOf(rootOf())[IL.title]) ?? '').trim();
+    if (s.run.gapPinFor === title) return false;
+    s.run.gapPin = '';
+    s.run.gapPinFor = '';
+    save();
+    console.info('[故事导演] 间章换了，已清掉上一段间章钉住的要求。');
+    return true;
 }
 
 /** 章名变了 → 自动清掉上一章钉住的要求（并保存）。 */
@@ -2477,8 +2509,14 @@ function pinAsk({ task = 'chapter', ask = '' } = {}) {
         s.run.epicPin = text;
     } else if (task === 'thread') {
         s.run.threadPin = text;
-    } else if (task === 'side' || task === 'interlude') {
+    } else if (task === 'side') {
         s.run.interludePin = text;
+    } else if (task === 'interlude') {
+        // ★ 0.50.0：间章的钉子跟「这一段间章」走，标题变了自动失效。
+        //   pending = 还没生成出那一段；生成成功后由 applyInterludeChapter 把 gapPinFor 换成新标题。
+        s.run.gapPin = text;
+        s.run.gapPinFor = String(unwrap(interludeChapterOf(rootOf())[IL.title]) ?? '').trim();
+        s.run.gapPinPending = true;
     } else {
         s.run.chapterPin = text;
         s.run.chapterPinFor = String(unwrap(mainState()[MAIN_TITLE]) ?? '').trim();
@@ -2494,7 +2532,8 @@ function clearPin(task = '') {
     // ★ 0.33.0：四层各有各的钉子；不传 task = 全清。
     if (!task || task === 'epic') { if (s.run.epicPin) { s.run.epicPin = ''; changed = true; } }
     if (!task || task === 'thread') { if (s.run.threadPin) { s.run.threadPin = ''; changed = true; } }
-    if (!task || task === 'side' || task === 'interlude') { if (s.run.interludePin) { s.run.interludePin = ''; changed = true; } }
+    if (!task || task === 'side') { if (s.run.interludePin) { s.run.interludePin = ''; changed = true; } }
+    if (!task || task === 'interlude') { if (s.run.gapPin) { s.run.gapPin = ''; s.run.gapPinFor = ''; changed = true; } }
     if (!task || task === 'chapter') { if (s.run.chapterPin) { s.run.chapterPin = ''; s.run.chapterPinFor = ''; changed = true; } }
     if (changed) save();
     return changed;
@@ -3836,6 +3875,11 @@ async function applyInterludeChapter(chapter, { live = null, quiet = false } = {
     markBeatTurn(rt);
     rt.interludeAt = rt.beatAt;
     rt.lastInterlude = String(chapter?.[IL.title] ?? '').trim();
+    // ★ 0.50.0：刚在弹窗里钉下的间章要求，绑到**这一段**上（换了标题也不算「换了一段」）。
+    if (s.run.gapPin && s.run.gapPinPending) {
+        s.run.gapPinFor = rt.lastInterlude;
+        s.run.gapPinPending = false;
+    }
     // ⚠ 不在这里动审查额度：章的身份与额度由 applyChapter 在**真开出下一章**时统一重置
     //   （进间章只是主线收着，回主线时才会开新章）。
     save();
@@ -3851,7 +3895,7 @@ async function applyInterludeChapter(chapter, { live = null, quiet = false } = {
 }
 
 /** 生成一段间章（与主线互斥的那一幕）。 */
-async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null } = {}) {
+async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '' } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -3863,7 +3907,7 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
     if (quiet) toast('正在请故事神谕设计一段间章…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText });
+        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
@@ -3889,6 +3933,9 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
         markFailedFromError(key, error);
         return false;
     } finally {
+        // ★ 0.50.0：这一次生成结束了（成功时 applyInterludeChapter 已经把 gapPinFor 绑到新标题）。
+        //   失败 / 中断时也要落这个旗，否则「等生成」会一直挂着，钉子永远不按标题自动失效。
+        if (settings().run.gapPinPending) { settings().run.gapPinPending = false; save(); }
         endGenerate(generateToken);
         if (panel && !panel.hidden) render();
     }
@@ -4056,6 +4103,76 @@ async function openChapterDialog({ regenerate = false } = {}) {
     // ★「重新生成本章」= 用户明确说要推倒重写 → 允许拍号回到 1（restart）。
     //   其它所有路径（审查重排 / 重设计 / 采用 / 自动）都走自动保留，不会把进度打回去。
     void generateChapter({ quiet: false, regenerate, restart: regenerate, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter') });
+    return true;
+}
+
+/**
+ * ★ 0.50.0（用户提的）：**间章也有「先说要求 / 朱批」的重生成弹窗** —— 跟篇章、主线、支线同款。
+ *
+ * 以前「换一段间章」是**直接生成**的：想让它换个场合、别写成第二个主线、别又把吃饭逛街写一遍，
+ * 都没地方说；上一版哪里不行更是只能删掉再点一次。现在统一成：
+ *   要求（可钉住，跟着这一段间章走）+ 朱批（只批这一次）。
+ *
+ * @param {{ regenerate?: boolean }} [opts] regenerate=true → 是「换一段间章」（当前这段作废）
+ * @returns {Promise<boolean>} true = 已发起生成；false = 取消 / 只是清了钉住
+ */
+async function openInterludeDialog({ regenerate = true } = {}) {
+    const s = settings();
+    syncGapPin();                                   // 间章换了就先把上一段的钉子清掉
+    const pinnedGap = String(s.run.gapPin || '').trim();
+    // ★ 朱批只在「已经有一段间章可批」时出现 —— 没有旧画面可批时这一栏没有意义。
+    const canCritique = interludeBeatsOf(interludeChapterOf(rootOf())).length > 0;
+    const body = document.createElement('div');
+    body.className = 'sd-interlude-form';
+    body.innerHTML = `
+        <p class="sd-dialog-note">
+            <b>间章 = 主线收尾之后的那段日常</b>：它与主线<b>互斥</b>，负责润滑、填空，并顺手把主线的信息递出来。
+            这里写的只影响<b>这一段间章</b>的日常画面，不会动大局。
+        </p>
+        ${pinnedGap ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上，不会被重生成覆盖）：<br>${esc(pinnedGap)}</p>` : ''}
+        <label class="sd-dialog-field">
+            <span>你对这段间章的要求 / 倾向<b>（留空 = 让它自己按当前处境判断）</b></span>
+            <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 这次换个场合，别又是在酒馆里吃饭&#10;· 别写成第二个主线，不要另开一条世界线&#10;· 让那个配角露一面，但别把埋着的线点破&#10;· 少写日常流水账，多写人与人之间的试探">${esc(pinnedGap)}</textarea>
+        </label>
+        ${canCritique ? `<label class="sd-dialog-field">
+            <span>朱批 —— 上一版日常画面<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
+            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一段几乎一样，只换了地点和人名&#10;· 抢戏了，把主线该演的事提前演掉了&#10;· 全是吃饭逛街，没有任何信息量"></textarea>
+        </label>` : ''}
+        <p class="sd-dialog-hint">${regenerate ? '本次是<b>换一段间章</b>（当前这段作废，重新设计）' : '本次是<b>开一段间章</b>'}　·　只想改某一个画面就在「日常画面」框里直接手改。<br>
+        ${pinHint('包括自动开间章、重生成这一段')}间章标题变（换一段）后自动失效。<br>
+        ${CRITIQUE_HINT}</p>
+    `;
+
+    const picked = await storyDialog({
+        title: regenerate ? '换一段间章' : '开一段间章',
+        body,
+        actions: [
+            { label: '取消', result: null, kind: 'cancel' },
+            { label: '留空，让它自己判断', result: { go: true, ask: '' } },
+            ...(pinnedGap ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
+            { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
+        ],
+    });
+
+    if (!picked) return false;                      // 取消 / Esc / 点遮罩
+    if (picked.clear) { clearPin('interlude'); toast('已清掉钉住的间章要求。', 'info'); render(); return false; }
+    if (!picked.go) return false;
+
+    const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
+    const critique = String(picked.fields?.critique || '').trim();
+    if (picked.pin) {
+        if (ask) { pinAsk({ task: 'interlude', ask }); toast('已记住这段间章的要求 —— 以后每次重生成都会带上它。', 'success'); }
+        else { clearPin('interlude'); }
+    }
+
+    void generateInterludeChapter({
+        quiet: false,
+        force: true,
+        userText: userAskText(ask, 'interlude'),
+        critique: critiqueText(critique, 'interlude'),
+    });
     return true;
 }
 
@@ -5724,7 +5841,7 @@ function renderNowTab() {
                 }).join('')
                 : '<li class="sd-empty">这段间章还没有日常画面。</li>'}</ul>
             <div class="sd-row">
-                <button type="button" class="sd-btn sd-regen-interlude" title="换一批日常素材（当前这段作废）">换一段间章</button>
+                <button type="button" class="sd-btn sd-regen-interlude" title="换一批日常素材（当前这段作废）；点开可以先写要求与朱批，再让神谕重生成">换一段间章</button>
                 <button type="button" class="sd-btn sd-end-interlude" title="现在收掉间章，接着开主线的新一章">现在回主线</button>
                 <button type="button" class="sd-btn sd-next-ilbeat" title="模型忘了写「这个画面演过了」时，手动推进一个">手动推进一个画面</button>
                 <button type="button" class="sd-btn sd-prev-ilbeat" title="这个画面演歪了：退回上一个画面重演（画面号 -1，清掉「已落」）">退回一个画面</button>
@@ -5739,7 +5856,7 @@ function renderNowTab() {
                 <button type="button" class="sd-btn sd-next-beat" title="正文模型忘了写「本拍已落」时，手动把它推进一拍">手动推进一拍</button>
                 <button type="button" class="sd-btn sd-prev-beat" title="这一拍演歪了 / 演早了：退回上一拍重演（拍号 -1，清掉「已落」）">退回一拍</button>
                 <button type="button" class="sd-btn sd-finish-chapter" title="这一章演够了：标成收尾，之后自动换章或进间章">本章收尾</button>
-                <button type="button" class="sd-btn sd-start-interlude" title="主线收尾后的间隙演一段日常（不要求跑完）">开一段间章</button>
+                <button type="button" class="sd-btn sd-start-interlude" title="主线收尾后的间隙演一段日常（不要求跑完）；点开可以先写要求">开一段间章</button>
             </div>`}
         </div>
         <div class="sd-card">
@@ -5808,10 +5925,12 @@ function renderNowTab() {
     host.querySelector('.sd-toggle-director')?.addEventListener('click', () => { toggleMaster(); });
     host.querySelector('.sd-clear-story')?.addEventListener('click', () => { void clearStory(); });
     host.querySelector('.sd-start-interlude')?.addEventListener('click', () => {
-        void generateInterludeChapter({ quiet: false, force: true });
+        // ★ 0.50.0：开间章也先问一句 —— 想让它换个场合/别写成第二个主线，得有地方说。
+        void openInterludeDialog({ regenerate: false });
     });
     host.querySelector('.sd-regen-interlude')?.addEventListener('click', () => {
-        void generateInterludeChapter({ quiet: false, force: true });
+        // ★ 0.50.0：跟「重新生成本章」「重新定篇章」同款：要求 + 朱批，然后再生成。
+        void openInterludeDialog({ regenerate: true });
     });
     host.querySelector('.sd-end-interlude')?.addEventListener('click', () => {
         void endInterludeNow();
@@ -6921,7 +7040,7 @@ function renderInterludeTab(host = panel?.querySelector('.sd-main-tab')) {
                 <button type="button" class="sd-btn sd-save-interlude">保存这段间章</button>
                 <button type="button" class="sd-btn sd-next-ilbeat">手动推进一个画面</button>
                 <button type="button" class="sd-btn sd-end-interlude">现在回主线</button>
-                <button type="button" class="sd-btn sd-regen-interlude">换一段间章</button>
+                <button type="button" class="sd-btn sd-regen-interlude" title="换一批日常素材（当前这段作废）；点开可以先写要求与朱批，再让神谕重生成">换一段间章</button>
             </div>
         </div>
         ${history.length ? `<div class="sd-card"><div class="sd-card-head"><span class="sd-card-title">走过的章</span></div><p class="sd-note">${esc(history.join(' → '))}</p></div>` : ''}`;
@@ -6930,7 +7049,7 @@ function renderInterludeTab(host = panel?.querySelector('.sd-main-tab')) {
     host.querySelector('.sd-next-ilbeat')?.addEventListener('click', () => { void manualAdvanceInterludeBeat(); });
     host.querySelector('.sd-prev-ilbeat')?.addEventListener('click', () => { void manualRewindInterludeBeat(); });
     host.querySelector('.sd-end-interlude')?.addEventListener('click', () => { void endInterludeNow(); });
-    host.querySelector('.sd-regen-interlude')?.addEventListener('click', () => { void generateInterludeChapter({ quiet: false, force: true }); });
+    host.querySelector('.sd-regen-interlude')?.addEventListener('click', () => { void openInterludeDialog({ regenerate: true }); });
 }
 
 /** 保存间章手改（标题 / 场合 / 日常画面）。 */

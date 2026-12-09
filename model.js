@@ -379,8 +379,11 @@ export function userAskText(raw, kind = 'epic') {
   // ★ 0.33.0：支线 / 插曲也有自己的「要求」了 —— 措辞要说对是哪一层。
   const what = kind === 'epic' ? '这条篇章'
     : kind === 'thread' ? '这条支线'
-      : (kind === 'side' || kind === 'interlude') ? '这段插曲'
-        : '这一章';
+      : kind === 'side' ? '这段插曲'
+        // ★ 0.50.0：'interlude' 是**间章**（与主线互斥的那一幕），不是「插曲」——
+        //   两者原来共用一句「这段插曲」，间章弹窗里的要求会被说成插曲，模型也跟着理解错。
+        : kind === 'interlude' ? '这段间章'
+          : '这一章';
   return `用户对${what}的要求与倾向（**优先满足**，与下面其它规则冲突时以它为准）：\n${ask}`;
 }
 
@@ -407,8 +410,10 @@ export function critiqueText(raw, kind = 'epic') {
   if (!text) return '';
   const what = kind === 'epic' ? '这一部篇章（章表）'
     : kind === 'thread' ? '上一条支线'
-      : (kind === 'side' || kind === 'interlude') ? '上一段插曲'
-        : '这一章的主线（拍列表）';
+      : kind === 'side' ? '上一段插曲'
+        // ★ 0.50.0：见 userAskText 里同一条说明 —— 间章要说「上一段间章」。
+        : kind === 'interlude' ? '上一段间章'
+          : '这一章的主线（拍列表）';
   return `=== 用户对上一版${what}的**朱批**（新的一版必须照它改，不要只是换个说法）===\n${text}`;
 }
 
