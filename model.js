@@ -379,13 +379,10 @@ export function userAskText(raw, kind = 'epic') {
   // ★ 0.33.0：支线 / 插曲也有自己的「要求」了 —— 措辞要说对是哪一层。
   const what = kind === 'epic' ? '这条篇章'
     : kind === 'thread' ? '这条支线'
-      : kind === 'side' ? '这段插曲'
-        // ★ 0.50.0：'interlude' 是**间章**（与主线互斥的那一幕），不是「插曲」——
-        //   两者原来共用一句「这段插曲」，间章弹窗里的要求会被说成插曲，模型也跟着理解错。
-        : kind === 'interlude' ? '这段间章'
-          // ★ 0.51.0：细分 = 把「这一拍」拆成几格
-          : kind === 'subdiv' ? '这一拍的细分'
-            : '这一章';
+      : (kind === 'side' || kind === 'interlude') ? '这段插曲'
+        // 细分是上游没有的任务，只有这一支是新增的（其余照上游原文）
+        : kind === 'subdiv' ? '这一拍的细分'
+          : '这一章';
   return `用户对${what}的要求与倾向（**优先满足**，与下面其它规则冲突时以它为准）：\n${ask}`;
 }
 
@@ -405,14 +402,18 @@ export function epicAskText(raw) {
  * 抽成纯函数是为了能离线测（弹窗本身要 DOM）。
  *
  * @param {string} raw 用户填的朱批原文
+ * @param {'epic'|'chapter'|'thread'|'side'|'interlude'|'subdiv'} kind 批的是哪一层
  */
-export function critiqueText(raw) {
+export function critiqueText(raw, kind = 'epic') {
   const text = String(raw ?? '').trim();
   if (!text) return '';
-  // ★ 0.58.2：抬头就一句话，不重复、不套括号、不再提「上一版」：
-  //   模型已经知道自己这次要做哪一层（系统提示词写了），这里只需要说明「这些是修改要求」。
-  //   `kind` 参数保留只为兼容几十个调用点（传什么都不影响这一段）。
-  return `=== 修改要求（这一版按下面这几条改）===\n${text}`;
+  const what = kind === 'epic' ? '这一部篇章（章表）'
+    : kind === 'thread' ? '上一条支线'
+      : (kind === 'side' || kind === 'interlude') ? '上一段插曲'
+        // 细分是上游没有的任务，只有这一支是新增的（其余全部照上游原文）
+        : kind === 'subdiv' ? '这一拍的细分'
+          : '这一章的主线（拍列表）';
+  return `=== 用户对上一版${what}的**朱批**（新的一版必须照它改，不要只是换个说法）===\n${text}`;
 }
 /**
  * ★ **章表**：这个篇章由几章组成、每一章讲什么。
@@ -1126,7 +1127,6 @@ export function renderMainSection(main, { maxBeats = 8, root = null, banUserActi
     }
     // 这一拍的落地方式：由世界里的事推动，而不是替玩家安排行为
     lines.push('　落地方式：把这一拍写成**场里真的发生了什么** —— 谁做了什么、传了什么话、局面变成了什么样。');
-lines.push('　信息差靠人体现：谁不知道什么，就让他问什么、猜什么、误会什么；旁白写他看到了什么、听到了什么。');
     if (banUserAction) {
       lines.push(
         '　**不要替 {{user}} 说话、做事、下决定**，也不要写「等他…之后再…」把剧情挂在他的反应上；把局面摆到他面前，怎么走由他自己决定。',
@@ -2698,8 +2698,6 @@ export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItem
     '　**一段不是一条回复的任务清单，可以跨多轮展开。** 本轮先承接 {{user}} 最新的言行，只推进这一段里的一小步；不要把交锋与结果一次包办。',
     '　**给回应留位置**：NPC 提问、试探、提出条件或向 {{user}} 发起行动时，在有实质回应空间的位置收笔；不要替他默认答应、拒绝或沉默。',
     '　落地方式：把这一段写成**场里真的发生了什么** —— 谁做了什么、谁说了什么、局面变成了什么样。',
-    '　信息差靠人体现：谁不知道什么，就让他问什么、猜什么、误会什么；旁白写他看到了什么、听到了什么。',
-    '　⚠ 上面那一行是**要发生什么**（目标），不是台词与细节清单：怎么演、说什么话、写多细，全部由你决定，别照着字面展开。',
     '　**不要复读**：上一段用过的对话、比喻、动作不要换个词再写一遍；这一段要有新的局面变化。',
   );
   if (banUserAction) {

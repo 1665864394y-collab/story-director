@@ -6,7 +6,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "自用",
-  "version": "0.59.1",
+  "version": "0.59.2",
   "homePage": "https://github.com/SnowIII/story-director",
   "auto_update": false,
   "hooks": {
