@@ -19,17 +19,12 @@ test('插曲（side）的要求仍按「插曲」说', () => {
     assert.doesNotMatch(text, /间章/);
 });
 
-test('间章的朱批抬头说「这一段间章」', () => {
-    const text = critiqueText('换成雨天的铺子，不在饭桌上', 'interlude');
-    assert.match(text, /这一段间章/);
-    assert.doesNotMatch(text, /插曲/);
-    assert.match(text, /换成雨天/);
-});
-
-test('插曲（side）的朱批抬头说「这段插曲」', () => {
-    const text = critiqueText('写得太满，不够轻', 'side');
-    assert.match(text, /这段插曲/);
-    assert.doesNotMatch(text, /间章/);
+test('朱批抬头与层无关：一句话，原样带上用户文本', () => {
+    for (const kind of ['epic', 'chapter', 'interlude', 'subdiv', 'thread', 'side']) {
+        const text = critiqueText('换成雨天的铺子，不在饭桌上', kind);
+        assert.equal(text.split('\n')[0], '=== 修改要求（这一版按下面这几条改）===', kind);
+        assert.match(text, /换成雨天/, kind);
+    }
 });
 
 test('留空 / 只有空白 → 空串（等于没写要求、没批过）', () => {
