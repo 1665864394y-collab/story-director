@@ -2646,7 +2646,7 @@ export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
   // 去掉「标题: / 分析:」那几行再拆编号条（留着它们 splitBeats 也可能当成一条）
   const body = text
     .split('\n')
-    .filter((line) => !/^\s*(?:标题|分析)\s*[:：]/.test(line))
+    .filter((line) => !/^\s*(?:标题|分析|段)\s*[:：]/.test(line))
     .join('\n');
   const cap = Math.max(1, Math.min(8, Math.round(toNumber(limit, 6))));
   const items = splitBeats(body).slice(0, cap);
