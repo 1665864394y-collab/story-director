@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.56.0';
+const VERSION = '0.57.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -4464,8 +4464,10 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
     const beatOptions = beats.map((text, index) => {
         const no = index + 1;
         const marks = [
-            no === cur ? '正在演' : (no > cur ? '还没到' : '已演过'),
-            prep[no] ? `已预排 ${prep[no].items.length} 段` : '',
+            no === cur ? '正在演' : (no > cur ? '还没到' : '已演完'),
+            prep[no]
+                ? (no < cur ? `已演完 ${prep[no].items.length} 段` : `已预排 ${prep[no].items.length} 段`)
+                : '',
         ].filter(Boolean).join(' · ');
         return `<option value="${no}" ${no === beat ? 'selected' : ''}>第 ${no} 拍 · ${esc(text)}（${marks}）</option>`;
     }).join('');
@@ -5146,11 +5148,18 @@ async function landMainBeat({ live = null, count = 0, total = 0, beat = 1 } = {}
     rt.setupNote = '';                  // 这一拍落了 → 之前按着它的铺垫要求完成使命
     rt.beatNote = '';
     save();
-    // 细分一定要跟着摘掉：它挂的是**上一拍**，留着只会在下一拍被判 stale。
-    // ★ 0.52.0：只摘掉**这一拍**的细分；其它拍提前排好的那份留着（演到那一拍自动生效）。
-    const table = subdivTable(mainState());
-    delete table[beat];
-    await patchMain({ [KEY_BEAT]: next, [KEY_BEAT_DONE]: false, [SUBDIV]: null, [SUBDIV_TABLE]: subdivTableRaw(table) }, { live });
+    // ★ 0.57.0：**不再删掉这一拍的细分**。
+    //   它挂的是刚演完的这一拍 —— 但用户常常要「重生成正文 / 删掉最后一楼重来」，
+    //   那时拍号会退回这一拍；细分若已经删了，就再也回不到刚才那几段里，只能从头再生成一次。
+    //   留着它没有副作用：subdivActive 只认「当前拍」，进了下一拍它就是死的；退回这一拍才复活。
+    //   （真正的清理只在「换章 / 改拍表 / 换篇章」时整表作废，以及面板上手动「丢弃」。）
+    //   ⚠ 顺手把老的单项 `细分`（0.51 存档）并进表里再清掉 —— 否则落一次拍它就没了。
+    await patchMain({
+        [KEY_BEAT]: next,
+        [KEY_BEAT_DONE]: false,
+        [SUBDIV]: null,
+        [SUBDIV_TABLE]: subdivTableRaw(subdivTable(mainState())),
+    }, { live });
     toast(next > total
         ? `第 ${Math.min(focus, total)} 拍已落地，本章拍已演完。`
         : `第 ${Math.min(focus, next - 1)} 拍已落地，进入第 ${next} 拍。`, 'success');
@@ -6225,7 +6234,12 @@ function renderNowTab() {
             const no = index + 1;
             const mark = no < beat ? '✔' : (no === beat ? '▶' : '·');
             const prepped = prepTable[no];
-            const tag = prepped ? `　〔已预排 ${prepped.items.length} 段${no === beat ? '' : '·演到自动生效'}〕` : '';
+            // ★ 0.57.0：演完的细分不再删，所以徽标要分清「已演完（可退回重演）」与「已预排（演到自动生效）」。
+            const tag = prepped
+                ? (no < beat ? `　〔已演完 ${prepped.items.length} 段 · 可退回重演〕`
+                    : no === beat ? `　〔已预排 ${prepped.items.length} 段〕`
+                        : `　〔已预排 ${prepped.items.length} 段 · 演到自动生效〕`)
+                : '';
             return `<li class="sd-beat ${no === beat ? 'is-now' : ''}">${esc(`${mark} ${no}. ${text}${tag}`)}</li>`;
         }).join('')
         : (() => {
@@ -6402,7 +6416,7 @@ function renderMainTab() {
         ? `<ul class="sd-beats sd-subdiv">${prepNos.map((no) => {
             const entry = prep[no];
             const now = currentBeat(main);
-            const state = no < now ? '已演过' : (no === now ? `正在演第 ${Math.min(entry.current, entry.items.length)}/${entry.items.length} 格` : '演到时自动生效');
+            const state = no < now ? '已演完（可退回重演）' : (no === now ? `正在演第 ${Math.min(entry.current, entry.items.length)}/${entry.items.length} 段` : '演到时自动生效');
             return `<li class="sd-beat">${esc(`第 ${no} 拍 · ${entry.title || '（未命名）'} · ${entry.items.length} 段 · ${state}`)}`
                 + ` <button type="button" class="sd-btn sd-drop-subdiv" data-beat="${no}" title="丢掉这一拍的细分（不影响拍表）">丢弃</button></li>`;
         }).join('')}</ul>`
@@ -7455,10 +7469,10 @@ async function manualRewindBeat() {
         toast('已经在这一章第 1 拍了 —— 再往前就是上一章；要整章重来请用「重新生成本章」。', 'info');
         return;
     }
-    // ★ 0.52.0：退回一拍 → 那一拍若排过细分，从第 1 格重演；其它拍的预排不动。
-    const backTable = subdivTable(mainState());
-    if (backTable[target]) backTable[target] = { ...backTable[target], current: 1 };
-    await patchMain({ [KEY_BEAT]: target, [KEY_BEAT_DONE]: false, [KEY_CHAPTER_DONE]: false, [KEY_READY]: false, [SUBDIV]: null, [SUBDIV_TABLE]: subdivTableRaw(backTable) });
+    // ★ 0.57.0：退回一拍时**保持那一拍细分的段位置**（不再重置成第 1 段）。
+    //   常见场景是「这一段演砸了 / 要重生成正文」：退回来就该接着刚才那一段重演，
+    //   而不是从头再来一遍（细分表本来就没删，见 landMainBeat）。
+    await patchMain({ [KEY_BEAT]: target, [KEY_BEAT_DONE]: false, [KEY_CHAPTER_DONE]: false, [KEY_READY]: false, [SUBDIV]: null });
     const rt = settings().run;
     rt.focusBeat = target;
     markBeatTurn(rt);          // 退回来之后别急着又推上去

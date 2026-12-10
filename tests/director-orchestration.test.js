@@ -302,7 +302,8 @@ test('细分：最后一格落地 → 父拍推进，细分摘掉', async () => 
     await h.context.evaluateDirector();
     assert.equal(h.main[KEY_BEAT], 3, '细分演完，这一拍照常算落地');
     const left = h.main[model.SUBDIV_TABLE];
-    assert.ok(!left || !left[2], '这一拍的细分被摘掉');
+    assert.ok(left && left[2], '演完后细分仍然留着（正文重生成时可退回重演）');
+    assert.equal(model.subdivActive(h.main), null, '只是当前拍变了 → 它不生效，但没被删');
 });
 
 test('细分：挂的拍不是当前拍 → 当作普通落拍（不认旧细分）', async () => {
@@ -373,7 +374,7 @@ test('细分：手动退回一段（段号 -1）', async () => {
     assert.equal(h.main[KEY_BEAT], 2);
 });
 
-test('细分：在第 1 段退回 → 退回上一拍，且那一拍从第 1 段重演', async () => {
+test('细分：在第 1 段退回 → 退回上一拍，且那一拍保留原来的段位置', async () => {
     const h = fixture({ autoBeat: true });
     h.main[model.SUBDIV_TABLE] = {
         1: { [model.SD.items]: ['甲', '乙'], [model.SD.current]: 2 },
@@ -381,5 +382,21 @@ test('细分：在第 1 段退回 → 退回上一拍，且那一拍从第 1 段
     };
     await h.context.manualRewindBeat();
     assert.equal(h.main[KEY_BEAT], 1, '退回第 1 拍');
-    assert.equal(h.main[model.SUBDIV_TABLE][1][model.SD.current], 1, '第 1 拍从第 1 段重演');
+    assert.equal(h.main[model.SUBDIV_TABLE][1][model.SD.current], 2, '第 1 拍仍停在第 2 段（可重演这一段）');
+});
+
+test('细分演完后退回那一拍：细分还在，能从原来的段继续', async () => {
+    const h = fixture({ autoBeat: true });
+    h.main[MAIN_BEATS].push('第三拍');
+    h.main[model.SUBDIV_TABLE] = { 2: { [model.SD.items]: ['甲', '乙'], [model.SD.current]: 2 } };
+    h.context.landingReportedByReply = () => true;
+    h.s.run.beatAt = 9;
+    await h.context.evaluateDirector();
+    assert.equal(h.main[KEY_BEAT], 3, '演完 → 进入第 3 拍');
+    assert.ok(h.main[model.SUBDIV_TABLE][2], '第 2 拍的细分没被删');
+    // 删楼 / 正文重生成 → 拍号退回来（这里直接模拟退回一拍）
+    await h.context.manualRewindBeat();
+    assert.equal(h.main[KEY_BEAT], 2, '退回第 2 拍');
+    assert.ok(model.subdivActive(h.main), '细分重新生效');
+    assert.equal(model.subdivActive(h.main).current, 2, '还停在刚才那一段，不用从头再来');
 });
