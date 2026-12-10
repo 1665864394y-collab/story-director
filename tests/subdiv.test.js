@@ -124,7 +124,7 @@ test('一段也是合法细分：只展开一段时，落了这一拍就算落�
 
 test('朱批抬头：一句「修改要求」，不重复、不提上一版、不命名失败动作', () => {
     const text = critiqueText('第 2 段改成对方先开口', 'subdiv');
-    assert.equal(text.split('\n')[0], '=== 修改要求（据此交一份完整的新版；这些是设计条件，靠选哪些事发生来满足）===');
+    assert.equal(text.split('\n')[0], '=== 修改要求（这一版按下面这几条改）===');
     assert.match(text, /第 2 段改成对方先开口/, '用户原文原样带上');
     assert.doesNotMatch(text, /换个说法/, '不把失败动作命名进上下文');
     assert.doesNotMatch(text, /上一版/, '不再用「上一版」当框架');

@@ -22,7 +22,7 @@ test('插曲（side）的要求仍按「插曲」说', () => {
 test('朱批抬头与层无关：一句话，原样带上用户文本', () => {
     for (const kind of ['epic', 'chapter', 'interlude', 'subdiv', 'thread', 'side']) {
         const text = critiqueText('换成雨天的铺子，不在饭桌上', kind);
-        assert.equal(text.split('\n')[0], '=== 修改要求（据此交一份完整的新版；这些是设计条件，靠选哪些事发生来满足）===', kind);
+        assert.equal(text.split('\n')[0], '=== 修改要求（这一版按下面这几条改）===', kind);
         assert.match(text, /换成雨天/, kind);
     }
 });
