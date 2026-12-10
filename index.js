@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.57.0';
+const VERSION = '0.58.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -6679,6 +6679,8 @@ function renderSetTab() {
                 <label class="sd-field"><span>悬浮球大小（px）</span><input name="bubble-size" type="number" min="28" max="120" step="1"></label>
                 <label class="sd-field"><span>自定义图标（留空＝自带）</span><input name="bubble-icon" placeholder="https://… 或 icon.svg"></label>
             </div>
+            <div class="sd-row"><button type="button" class="sd-btn sd-reset-bubble">把悬浮球放回默认位置</button></div>
+            <p class="sd-note">球被拖到屏幕外 / 换了窗口大小后看不见了，就点上面这颗。</p>
         </div>`;
 
     const bind = (name, key, kind = 'check') => {
@@ -6699,7 +6701,7 @@ function renderSetTab() {
             }
             save();
             syncMainInjection();
-            if (key === 'showBubble' || key === 'bubbleSize' || key === 'bubbleIcon') applyBubbleLook();
+            if (key === 'showBubble' || key === 'bubbleSize' || key === 'bubbleIcon') ensureBubble();
         });
     };
     bind('auto-director', 'autoDirector');
@@ -6743,6 +6745,7 @@ function renderSetTab() {
     bind('book-unmount-on-off', 'bookUnmountOnOff');
     bind('show-bubble', 'showBubble');
     bind('bubble-size', 'bubbleSize', 'value');
+    host.querySelector('.sd-reset-bubble')?.addEventListener('click', () => { resetBubblePosition(); });
     bind('bubble-icon', 'bubbleIcon', 'value');
 
     const wf = host.querySelector(t('oracle-worldinfo'));
@@ -7996,6 +7999,61 @@ function makeBubble() {
     document.body.appendChild(bubble);
 }
 
+/**
+ * ★ 0.58.0：**悬浮球兜底**。
+ *
+ * 为什么要有它：那个球是 `init()` 里造一次、挂在 body 上的，但 ST 重绘页面 / 换聊天重建容器 /
+ * 用户在手机上把它拖丢了之后，节点会**不在 body 里**；而「显示悬浮窗入口」这个勾以前只对
+ * 「还活着的那颗」生效 → 球没了就再也点不出来（用户报的「悬浮球不见了」）。
+ * 现在：丢了自己造回来；勾选框也走这条。
+ */
+function ensureBubble() {
+    try {
+        if (!document.body) return false;
+        if (settings().enabled === false) return false;
+        if (bubble && document.body.contains(bubble)) { applyBubbleLook(bubble); return true; }
+        const stale = document.getElementById('story-director-bubble');
+        if (stale) { try { stale.remove(); } catch { /* 已经没了 */ } }
+        bubble = null;
+        makeBubble();
+        return !!bubble;
+    } catch (error) {
+        console.debug('[故事导演] 悬浮球自检失败', error);
+        return false;
+    }
+}
+
+let bubbleWatch = null;
+function startBubbleWatch() {
+    if (bubbleWatch) return;
+    // 宿主/测试环境可能没有 window.setInterval —— 缺了就退到全局，再没有就干脆不装（不影响主流程）。
+    try {
+        const tick = () => { void ensureBubble(); };
+        if (typeof window !== 'undefined' && typeof window.setInterval === 'function') bubbleWatch = window.setInterval(tick, 5000);
+        else if (typeof setInterval === 'function') bubbleWatch = setInterval(tick, 5000);
+    } catch (error) {
+        console.debug('[故事导演] 悬浮球自检定时器没装上', error);
+        bubbleWatch = null;
+    }
+}
+
+/** 把悬浮球放回默认位置（拖到屏外 / 拖丢时的救命入口）。 */
+function resetBubblePosition() {
+    const s = settings();
+    s.bubbleX = null;
+    s.bubbleY = null;
+    save();
+    if (bubble) {
+        bubble.style.removeProperty('left');
+        bubble.style.removeProperty('top');
+        try { bubble.remove(); } catch { /* ignore */ }
+        bubble = null;
+    }
+    ensureBubble();
+    render();
+    toast('悬浮球已放回默认位置。', 'success');
+}
+
 function placeWindow() {
     const s = settings();
     const maxX = Math.max(8, window.innerWidth - panel.offsetWidth - 8);
@@ -8168,9 +8226,11 @@ function coopSceneChanged(occupied) {
 // 阶段十六：启动
 
 function init() {
-    if (!settings().enabled || document.getElementById('story-director-bubble')) return;
+    if (!settings().enabled) return;
     if (!document.body) { window.setTimeout(init, 500); return; }
-    makeBubble();
+    // ★ 0.58.0：以前是「document 里有一颗同名节点就直接 return」—— 那颗若已经不在 body 里
+    //   （ST 重建容器留下的孤儿），整个 init 就被跳过：面板与悬浮球都不会重建。
+    ensureBubble();
     makePanel();
     coop = createCoopSystem({
         worldInfoSettings: () => ({ charLore: world_info?.charLore, globalSelect: selected_world_info }),
@@ -8190,6 +8250,7 @@ function init() {
     injectWandEntry();
     window.setTimeout(() => injectWandEntry(), 600);
     window.setTimeout(() => injectWandEntry(), 2600);
+    startBubbleWatch();          // ★ 0.58.0：球丢了 5 秒内自己长回来
     exposeDiagnostics();
     connectOracle();
     bindVariableInterception();
