@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.60.0';
+const VERSION = '0.60.1';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2848,10 +2848,15 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
 
     if (rejected?.note) lines.push('⚠ 正文模型上一轮报了问题：' + rejected.note, '');
 
+    // 样例按这次的段数生成（N 段就摆 N 条）
+    const 数字 = ['一', '二', '三', '四', '五', '六'];
+    const samples = Array.from({ length: budget }, (_, i) => (
+        `${i + 1}. 〔第${数字[i] || i + 1}段内容${i === 0 ? '：一层楼能演完的一个回合' : ''}〕`
+    ));
     lines.push(
         '这一拍的要求：',
-        `- 展开成 1~${budget} 段（**宁少勿多**：一层楼写得下就 1 段）。`,
-        '- 每段独占一行，用 `1. ` 起头：「谁做了什么 → 于是局面变成什么样」，与「拍」同一个写法。',
+        `- 写成 ${budget} 段（从 1 连续编号）。`,
+        '- 每段独占一行：「谁做了什么 → 于是局面变成什么样」；一行一件事，和上面那几拍一个粒度。',
         '- 几段合起来就是这一拍：结果在**最后一段**收口，不提前兑现后面的拍。',
         '- 前一段的结果是后一段的起点。',
         '- 这一拍缺的细节、旁人的反应、必要的过渡，可以补进来 —— 它比一层楼细的地方就在这里。',
@@ -2862,9 +2867,8 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
         '<StorySubBeats>',
         '分析: 〔这一拍要让人看到什么变化 / 分几段各交什么〕',
         '标题: 〔展开成哪几段，一句话〕',
-        `段: 共 1~${budget} 段，从 1 连续编号`,
-        '1. 〔第一段内容〕',
-        '2. 〔第二段内容；按实际数量继续或删减编号项〕',
+        `段: 共 ${budget} 段，从 1 连续编号`,
+        ...samples,
         '</StorySubBeats>',
         '',
         ...DESIGN_BOTH,

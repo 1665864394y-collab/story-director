@@ -25,7 +25,7 @@ const main = {
   [model.MAIN_BEATS]: ['一·相遇', '二·试探', '三·摊牌'],
   [model.KEY_BEAT]: 2,
 };
-const s = { subdivCount: 2, intensity: 'normal', beatTarget: 6 };
+const s = { subdivCount: Number(process.argv[2]) || 2, intensity: 'normal', beatTarget: 6 };
 const root = { [model.NS]: { 主线: main } };
 
 const ctx = vm.createContext({
