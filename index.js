@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.60.1';
+const VERSION = '0.60.2';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -3068,11 +3068,11 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
  *   · **不必跑完**：拍只是素材，写到合适的地方就收；
  *   · 顺手埋伏笔，但不兑现、不点破。
  */
-function buildInterludeChapterSystemPrompt({ rejected = null } = {}) {
+function buildInterludeChapterSystemPrompt({ rejected = null, count = 0 } = {}) {
     const s = settings();
     const root = rootOf();
     const main = mainOf(root);
-    const budget = Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(s.interludeBeats, 3))));
+    const budget = Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(count || s.interludeBeats, 3))));
     const history = completedMainTitles(root);
     const lines = [
         '你是「故事导演」的剧情设计师，为一个正在进行的角色扮演服务。',
@@ -3103,7 +3103,7 @@ function buildInterludeChapterSystemPrompt({ rejected = null } = {}) {
         '- **一定要带一点与主线有关的信息**（这是它与「随便一段日常」的区别）：至少一个画面递出**真的会往下用**的东西 —— 上一章那件事的余波、一个与主线有关的决定 / 消息 / 察觉，或下一章会用到的一根线。可以含蓄、不必点破，但**不能与主线无关**。',
         '- **它不推进主线**：没有冲突升级、没有关键转折、没有新角色登场。',
         '- **不要当场兑现**那根线：埋下就好，不要解释、不要点破。',
-        `- 给 ${budget} 个左右的**画面**（**宁少勿多**，2~3 个通常够了）：每个都能独立成一个小场景，顺序只是建议。`,
+        `- 写成 ${budget} 个**画面**：每个都能独立成一个小场景，顺序只是建议。`,
         '- **它们不是「必须完成的拍」**：叙事者可以只挑其中几个、也可以在任何一个之后收尾 —— 每个画面要自成小段落，不要写成非走完不可的锁链。',
         '- **写的是「别人在过日子」**：谁在忙什么、谁跟谁拌了嘴、谁送来了什么 —— 但都是**身边这批人**。不要把 {{user}} 写进拍里。',
         '- **场合要小**：一间铺子、一顿饭、一场雨、一次赶集 —— 就在他日常走动的范围里。',
@@ -3114,9 +3114,8 @@ function buildInterludeChapterSystemPrompt({ rejected = null } = {}) {
         '<StoryInterludeChapter>',
         '标题: 〔间章标题内容〕',
         '场合: 〔场合内容〕',
-        `拍: 共 ${budget} 个左右，从 1 连续编号`,
-        '1. 〔第一个画面内容〕',
-        '2. 〔第二个画面内容；按实际数量继续或删减编号项〕',
+        `拍: 共 ${budget} 个，从 1 连续编号`,
+        ...Array.from({ length: budget }, (_, i) => `${i + 1}. 〔${i === 0 ? '第一个' : `第 ${i + 1} 个`}画面内容〕`),
         '</StoryInterludeChapter>',
         '',
         ...DESIGN_BOTH,
@@ -3747,7 +3746,7 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
     const user = await buildUserPrompt(task, userText, taskOpts);
     const builtin = ephemeralSystem || (task === 'thread' ? buildThreadSystemPrompt()
         : task === 'side' ? buildInterludeSystemPrompt()
-            : task === 'interlude' ? buildInterludeChapterSystemPrompt({ rejected })
+            : task === 'interlude' ? buildInterludeChapterSystemPrompt({ rejected, count: taskOpts.count })
                 // ★ 0.51.0：把某一拍拆成几格（写细一点）
                 : task === 'subdiv' ? buildSubdivSystemPrompt({ beat: taskOpts.beat, rejected })
                     : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))) }));
@@ -4008,11 +4007,14 @@ async function applyInterludeChapter(chapter, { live = null, quiet = false } = {
 }
 
 /** 生成一段间章（与主线互斥的那一幕）。 */
-async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '' } = {}) {
+async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '', count = 0 } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
     }
+    // ★ 0.60.2（用户提的）：这次要几个画面由弹窗决定（不传就用设定里的默认值）。
+    const want = Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(count || settings().interludeBeats, 3))));
+    if (want !== settings().interludeBeats) { settings().interludeBeats = want; save(); }
     const key = `interlude-chapter:${chatKey()}`;
     if (!force && isBackingOff(key)) return false;
     const generateToken = beginGenerate('间章', { quiet });
@@ -4020,7 +4022,7 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
     if (quiet) toast('正在请故事神谕设计一段间章…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique } });
+        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique, count: want } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
@@ -4029,7 +4031,7 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
         }
         const blocks = parseBlocks(raw, 'StoryInterludeChapter');
         const chapter = blocks.length
-            ? interludeChapterFromBlock(blocks[blocks.length - 1], { beatBudget: Math.max(1, Math.round(toNumber(settings().interludeBeats, 3))) })
+            ? interludeChapterFromBlock(blocks[blocks.length - 1], { beatBudget: want })
             : null;
         if (!chapter) {
             reportBlockFailure('StoryInterludeChapter', raw);
@@ -4354,6 +4356,8 @@ async function openInterludeDialog({ regenerate = true } = {}) {
     const pinnedGap = String(s.run.gapPin || '').trim();
     // ★ 朱批只在「已经有一段间章可批」时出现 —— 没有旧画面可批时这一栏没有意义。
     const canCritique = interludeBeatsOf(interludeChapterOf(rootOf())).length > 0;
+    // ★ 0.60.2：这次要几个画面（默认取设定里的「间章素材数」）。
+    const wantCount = Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(s.interludeBeats, 3))));
     const body = document.createElement('div');
     body.className = 'sd-interlude-form';
     body.innerHTML = `
@@ -4370,6 +4374,9 @@ async function openInterludeDialog({ regenerate = true } = {}) {
             <span>朱批 —— 上一版日常画面<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一段几乎一样，只换了地点和人名&#10;· 抢戏了，把主线该演的事提前演掉了&#10;· 全是吃饭逛街，没有任何信息量"></textarea>
         </label>` : ''}
+        <label class="sd-dialog-field"><span>生成几个日常画面（1~${BEAT_MAX}；默认 ${wantCount}）</span>
+            <input data-field="count" type="number" min="1" max="${BEAT_MAX}" step="1" value="${esc(String(wantCount))}">
+        </label>
         <p class="sd-dialog-hint">${regenerate ? '本次是<b>换一段间章</b>（当前这段作废，重新设计）' : '本次是<b>开一段间章</b>'}　·　只想改某一个画面就在「日常画面」框里直接手改。<br>
         ${pinHint('包括自动开间章、重生成这一段')}间章标题变（换一段）后自动失效。<br>
         ${CRITIQUE_HINT}</p>
@@ -4394,6 +4401,8 @@ async function openInterludeDialog({ regenerate = true } = {}) {
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
     const critique = String(picked.fields?.critique || '').trim();
+    // ★ 0.60.2：这次要几个画面（1~8）；填的数会记成以后的默认值。
+    const count = Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(picked.fields?.count, wantCount))));
     if (picked.pin) {
         if (ask) { pinAsk({ task: 'interlude', ask }); toast('已记住这段间章的要求 —— 以后每次重生成都会带上它。', 'success'); }
         else { clearPin('interlude'); }
@@ -4402,6 +4411,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
     void generateInterludeChapter({
         quiet: false,
         force: true,
+        count,
         userText: userAskText(ask, 'interlude'),
         critique: critiqueText(critique, 'interlude'),
     });
