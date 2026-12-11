@@ -47,3 +47,10 @@ test('a transcript that already fits is passed through unchanged',()=>{
     const transcript='甲: 一\n\n乙: 二';
     assert.equal(capTextTail(transcript,40000),transcript);
 });
+// ★ 0.60.4：上限 0 = 一点都不裁（"我保证够就不用裁"）。
+test('a zero limit means no truncation at all',()=>{
+    const text='字'.repeat(200000);
+    assert.equal(capText(text,0),text);
+    assert.equal(capTextTail(text,0),text);
+    assert.equal(capTextTail(text,-1),text);
+});

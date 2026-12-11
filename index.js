@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.60.3';
+const VERSION = '0.60.4';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -390,12 +390,13 @@ const DEFAULT = {
     storyTranscript: true,
     oracleWorldInfo: 'char',
     /**
-     * 给神谕的近期对话上限（字符）。★ 0.60.3：12000 → 40000。
-     * 一层正文 1000~2000 字的话，12000 只装得下 6~12 楼；40000 ≈ 20~25 楼。
-     * 超了砍**最早的**（`capTextTail`），最近的楼层一定是完整的。
+     * ★ 0.60.4：三个上下文上限 —— **0 / 留空 = 不限**（窗口够大就一点不砍）。
+     * 只有填了正数才裁：对话砍最早的楼层（`capTextTail`），世界书保留首尾挖中间（`capText`）。
      */
-    transcriptLimit: 40000,
-    /** 一次性迁移标记：老存档那个 12000 已经抬成 40000（见 store()）。 */
+    transcriptLimit: 0,
+    worldInfoLimit: 0,
+    ownBookLimit: 0,
+    /** 一次性迁移标记：老存档那套默认上限（12000 / 40000）已经改成「不限」（见 store()）。 */
     transcriptLimitBoost: 0,
 
     /** 世界书。 */
@@ -645,11 +646,15 @@ function store() {
     }
     if (!isPlainObject(box.run)) box.run = JSON.parse(JSON.stringify(DEFAULT.run));
     if (!isPlainObject(box.chapters)) box.chapters = {};
-    // ★ 0.60.3：老存档里那个 `transcriptLimit = 12000` 是上一版的默认值（一层 1000~2000 字的话只够 6~12 楼）。
-    //   一次性抬到新的默认值 40000；**自己改过别的数**（≠12000）原样不动。
-    if (Math.round(toNumber(box.transcriptLimitBoost, 0)) < 2) {
-        if (Math.round(toNumber(box.transcriptLimit, 12000)) === 12000) box.transcriptLimit = 40000;
-        box.transcriptLimitBoost = 2;
+    // ★ 0.60.4：上限默认改成「不限」。老存档里那几个数值（12000 = 0.60.2 的默认、40000 = 0.60.3 的默认）
+    //   一次性清成 0；**自己改过别的数**（≠这两个）原样不动 —— 那是他有意设的。
+    if (Math.round(toNumber(box.transcriptLimitBoost, 0)) < 3) {
+        const legacyDefaults = [12000, 40000];
+        for (const key of ['transcriptLimit', 'worldInfoLimit', 'ownBookLimit']) {
+            const now = Math.round(toNumber(box[key], 0));
+            if (legacyDefaults.includes(now)) box[key] = 0;
+        }
+        box.transcriptLimitBoost = 3;
     }
     box.schema = SCHEMA_VERSION;
     return box;
@@ -2413,6 +2418,20 @@ function focusedStateBlock(task, { replacingEpic = false } = {}) {
     return `=== 当前 ${NS} 状态（已按本次任务裁剪：只给相关的那些）===\n${lines.join('\n')}`;
 }
 
+/**
+ * ★ 0.60.4（用户提的）：按设定里的上限裁一段文本，**上限 0 / 留空 = 一点都不裁**。
+ * 「我保证窗口够，那就不用裁」—— 这条就是给它留的开关。
+ *
+ * @param {string} value 文本
+ * @param {number|string} limit 字符上限（≤0 或非数字 = 不限）
+ * @param {'head'|'tail'} [kind] head = 保留首尾挖中间（世界书）；tail = 砍最早的（对话，见 capTextTail）
+ */
+function capped(value, limit, kind = 'head') {
+    const n = Math.round(toNumber(limit, 0));
+    if (!Number.isFinite(n) || n <= 0) return String(value ?? '');
+    return kind === 'tail' ? capTextTail(value, n) : capText(value, n);
+}
+
 async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
     const s = settings();
     const blocks = [];
@@ -2427,7 +2446,7 @@ async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
         const ours = await readOurWorldbookEntries();
         const plot = ours.filter((entry) => !/\[mvu_update\]|\[InitVar\]|\[coop_(?:design|forms|rank_)|\[sd_(?:prompt_|field_|return_)/i.test(String(entry?.comment ?? entry?.name ?? '')));
         const digest = worldbookDigest(plot);
-        if (digest) blocks.push(`=== 本插件自带世界书「${PLUGIN_WORLD}」里面向剧情的条目 ===\n${capText(digest, 24000)}`);
+        if (digest) blocks.push(`=== 本插件自带世界书「${PLUGIN_WORLD}」里面向剧情的条目 ===\n${capped(digest, s.ownBookLimit, 'head')}`);
     } catch (error) {
         console.debug('[故事导演] 读取自己的世界书失败', error);
     }
@@ -2449,7 +2468,7 @@ async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
                         console.debug(`[故事导演] 世界书里有 ${cleaned.dropped} 段是模板 / 脚本（MVU 之类），已从设计提示词里剔掉。`);
                     }
                     const body = cleaned.text.trim() ? cleaned.text : text;
-                    blocks.push(`=== 世界书 / 设定（${ORACLE_WORLDINFO_MODES[mode].label}；只含当前真正激活的条目）===\n${capText(body, 40000)}`);
+                    blocks.push(`=== 世界书 / 设定（${ORACLE_WORLDINFO_MODES[mode].label}；只含当前真正激活的条目）===\n${capped(body, s.worldInfoLimit, 'head')}`);
                 }
                 else oracleCaps.worldInfo = false;
             } else {
@@ -2471,7 +2490,8 @@ async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
                 const transcript = api.buildTranscript(ctx, {});
                 // ★ 0.60.3：对话是旧→新接起来的，超了要**砍最早的那几楼**，不能挖中间
                 //   （挖中间 = 模型只看到很早的几楼 + 最后一楼，中间发生过什么完全不知道）。
-                if (transcript) blocks.push(`=== 近期对话 ===\n${capTextTail(transcript, Math.max(2000, Math.round(toNumber(s.transcriptLimit, 40000))))}`);
+                // ★ 0.60.4：上限填 0 / 留空 = **一点都不砍**（窗口够大的人不用管它）。
+                if (transcript) blocks.push(`=== 近期对话 ===\n${capped(transcript, s.transcriptLimit, 'tail')}`);
             }
         } catch (error) {
             console.debug('[故事导演] 取近期对话失败', error);
@@ -6630,7 +6650,13 @@ function renderSetTab() {
             <label class="sd-field"><span>附带哪一档世界书设定给神谕</span><select name="oracle-worldinfo">
                 ${Object.entries(ORACLE_WORLDINFO_MODES).map(([key, item]) => `<option value="${key}">${esc(item.label)}</option>`).join('')}
             </select></label>
-            <label class="sd-field"><span>近期对话上限（字符；一层 1500 字的话，30000 ≈ 20 楼）</span><input name="transcript-limit" type="number" min="2000" max="200000" step="1000"></label>
+            <div class="sd-row">
+                <label class="sd-field"><span>近期对话上限（字符；<b>0 或留空 = 不限</b>）</span><input name="transcript-limit" type="number" min="0" max="1000000" step="1000"></label>
+                <label class="sd-field"><span>世界书上限（字符；<b>0 = 不限</b>）</span><input name="worldinfo-limit" type="number" min="0" max="1000000" step="1000"></label>
+                <label class="sd-field"><span>本插件那本书上限（字符；<b>0 = 不限</b>）</span><input name="ownbook-limit" type="number" min="0" max="1000000" step="1000"></label>
+            </div>
+            <p class="sd-note">这三栏只管“太长要不要砍”，<b>填 0 或留空就是一点都不砍</b>——模型窗口够大就留着不用管；
+            砍的时候对话是<b>砍最早的楼层</b>（最近的几楼永远完整），世界书是保留首尾、挖中间。</p>
             <label class="sd-switch"><input name="auto-epic" type="checkbox"> <b>自动定篇章</b>（先有一部完整的大故事，再开第一章）</label>
             <label class="sd-switch"><input name="audit-epic" type="checkbox"> <b>每章演完后检查一次篇章</b>（趁间章做，只判断、默认不改；一部一次/章）</label>
             <label class="sd-field"><span>一个篇章写几章（1~12；写满这一部就收尾、换新的一部）</span><input name="chapters-per-epic" type="number" min="1" max="12" step="1" value="${esc(String(chaptersPerEpic()))}"></label>
@@ -6732,6 +6758,8 @@ function renderSetTab() {
     bind('discarded-epic-rounds', 'discardedEpicKeepRounds', 'value');
     bind('audit-epic', 'auditEpic');
     bind('transcript-limit', 'transcriptLimit', 'value');
+    bind('worldinfo-limit', 'worldInfoLimit', 'value');
+    bind('ownbook-limit', 'ownBookLimit', 'value');
     bind('auto-install-book', 'autoInstallBook');
     bind('auto-update-book', 'autoUpdateBook');
     bind('auto-mount-book', 'autoMountBook');
