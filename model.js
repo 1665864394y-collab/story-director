@@ -654,6 +654,23 @@ export function truthy(value) {
 
 export const isMetaKey = (key) => typeof key === 'string' && key.startsWith('$');
 
+/**
+ * 把一段文本裁到 limit 个字符，**保留最近的部分**（砍掉前面的）。
+ *
+ * 为什么要跟 `capText` 分开：`capText` 保留首尾、挖中间 —— 对世界书那种"条目并列"的文本没问题，
+ * 但对话记录是**旧 → 新**接起来的，挖中间会把最近的几楼连着挖掉，模型看到的是"很早的几楼 + 最后一楼"，
+ * 中间那段发生了什么它完全不知道。所以对话一律从**末尾**往前装满，前面接一句省略标注。
+ * 切点尽量落在一条消息的分界（`\n\n`）上，不要从人名中间切。
+ */
+export function capTextTail(text, limit) {
+  const raw = String(text ?? '');
+  if (!Number.isFinite(limit) || limit <= 0 || raw.length <= limit) return raw;
+  let cut = raw.length - limit;
+  const boundary = raw.indexOf('\n\n', cut);
+  if (boundary >= 0 && boundary - cut <= 400) cut = boundary + 2;
+  return `…（更早的 ${cut} 字已省略）…\n${raw.slice(cut)}`;
+}
+
 /** 把一段文本裁到 limit 个字符（保留首尾，中间打省略标记）。 */
 export function capText(text, limit) {
   const raw = String(text ?? '');

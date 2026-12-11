@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseBlocks,epicFromBlock,chapterFromBlock,interludeChapterFromBlock,threadFromBlock,interludeFromBlock,
+import {capText,capTextTail,parseBlocks,epicFromBlock,chapterFromBlock,interludeChapterFromBlock,threadFromBlock,interludeFromBlock,
     EP,MAIN_TITLE,MAIN_ARC,MAIN_SCOPE,MAIN_GOAL,MAIN_BEATS,IL,THREAD_FIELDS,INTERLUDE_FIELDS} from '../model.js';
 
 const cases=[
@@ -30,4 +30,20 @@ for(const item of cases)test(item.name+' retains expanded fields through parsing
             assert.deepEqual(parsed[key],list?[expected]:expected,field+' at limit '+limit+' offset '+offset);
         });
     }
+});
+
+// ★ 0.60.3：对话块超限时砍**最早**的楼层（保留最近），不能挖中间 —— 挖中间会让模型看不到中间发生过什么。
+test('oversized transcript keeps the newest floors and drops the oldest ones',()=>{
+    const floors=Array.from({length:6},(_,i)=>`楼上第${i+1}层：`+'字'.repeat(1000));
+    const transcript=floors.join('\n\n');
+    const kept=capTextTail(transcript,5000);
+    assert.ok(kept.includes('楼上第6层'),'最后一层要在');
+    assert.ok(kept.includes('楼上第5层'),'最近几层要在');
+    assert.ok(!kept.includes('楼上第1层'),'最早那层要被砍掉');
+    assert.ok(kept.match(/^…（更早的 \d+ 字已省略）…/),'开头要标省略');
+    assert.ok(kept.length < transcript.length);
+});
+test('a transcript that already fits is passed through unchanged',()=>{
+    const transcript='甲: 一\n\n乙: 二';
+    assert.equal(capTextTail(transcript,40000),transcript);
 });

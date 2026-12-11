@@ -43,7 +43,7 @@ import {
     STATUS_PENDING, STATUS_ACTIVE, STATUS_DONE, STATUS_SKIPPED, STATUS_STALLED,
     isPlainObject, unwrap, unwrapDeep, display, toNumber, truthy,
     reviewLadder, STRIKES_BEFORE_EPIC, nsHasState, beatRollbackTarget, reviewAction, REVIEW_SETUP,
-    capText, splitBeats, beatsOf, parseBlocks, storyAuditVerdict,
+    capText, capTextTail, splitBeats, beatsOf, parseBlocks, storyAuditVerdict,
     emptyMain, mainOf, listOf, currentBeat, currentAnchor, anchorsOf, reviewStateOf, reviewNoteOf,
     isLiveThread, threadLanded, interludePending, interludeAfter,
     nextId, takenTitles, completedMainTitles,
@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.60.2';
+const VERSION = '0.60.3';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -389,8 +389,14 @@ const DEFAULT = {
     tone: 'auto',
     storyTranscript: true,
     oracleWorldInfo: 'char',
-    /** 给神谕的近期对话上限（字符）。 */
-    transcriptLimit: 12000,
+    /**
+     * 给神谕的近期对话上限（字符）。★ 0.60.3：12000 → 40000。
+     * 一层正文 1000~2000 字的话，12000 只装得下 6~12 楼；40000 ≈ 20~25 楼。
+     * 超了砍**最早的**（`capTextTail`），最近的楼层一定是完整的。
+     */
+    transcriptLimit: 40000,
+    /** 一次性迁移标记：老存档那个 12000 已经抬成 40000（见 store()）。 */
+    transcriptLimitBoost: 0,
 
     /** 世界书。 */
     bookMode: 'full',
@@ -639,6 +645,12 @@ function store() {
     }
     if (!isPlainObject(box.run)) box.run = JSON.parse(JSON.stringify(DEFAULT.run));
     if (!isPlainObject(box.chapters)) box.chapters = {};
+    // ★ 0.60.3：老存档里那个 `transcriptLimit = 12000` 是上一版的默认值（一层 1000~2000 字的话只够 6~12 楼）。
+    //   一次性抬到新的默认值 40000；**自己改过别的数**（≠12000）原样不动。
+    if (Math.round(toNumber(box.transcriptLimitBoost, 0)) < 2) {
+        if (Math.round(toNumber(box.transcriptLimit, 12000)) === 12000) box.transcriptLimit = 40000;
+        box.transcriptLimitBoost = 2;
+    }
     box.schema = SCHEMA_VERSION;
     return box;
 }
@@ -2457,7 +2469,9 @@ async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
             if (ctx && typeof api.buildTranscript === 'function') {
                 oracleCaps.transcript = true;
                 const transcript = api.buildTranscript(ctx, {});
-                if (transcript) blocks.push(`=== 近期对话 ===\n${capText(transcript, Math.max(2000, Math.round(toNumber(s.transcriptLimit, 12000))))}`);
+                // ★ 0.60.3：对话是旧→新接起来的，超了要**砍最早的那几楼**，不能挖中间
+                //   （挖中间 = 模型只看到很早的几楼 + 最后一楼，中间发生过什么完全不知道）。
+                if (transcript) blocks.push(`=== 近期对话 ===\n${capTextTail(transcript, Math.max(2000, Math.round(toNumber(s.transcriptLimit, 40000))))}`);
             }
         } catch (error) {
             console.debug('[故事导演] 取近期对话失败', error);
@@ -6616,7 +6630,7 @@ function renderSetTab() {
             <label class="sd-field"><span>附带哪一档世界书设定给神谕</span><select name="oracle-worldinfo">
                 ${Object.entries(ORACLE_WORLDINFO_MODES).map(([key, item]) => `<option value="${key}">${esc(item.label)}</option>`).join('')}
             </select></label>
-            <label class="sd-field"><span>近期对话上限（字符）</span><input name="transcript-limit" type="number" min="2000" max="60000" step="500"></label>
+            <label class="sd-field"><span>近期对话上限（字符；一层 1500 字的话，30000 ≈ 20 楼）</span><input name="transcript-limit" type="number" min="2000" max="200000" step="1000"></label>
             <label class="sd-switch"><input name="auto-epic" type="checkbox"> <b>自动定篇章</b>（先有一部完整的大故事，再开第一章）</label>
             <label class="sd-switch"><input name="audit-epic" type="checkbox"> <b>每章演完后检查一次篇章</b>（趁间章做，只判断、默认不改；一部一次/章）</label>
             <label class="sd-field"><span>一个篇章写几章（1~12；写满这一部就收尾、换新的一部）</span><input name="chapters-per-epic" type="number" min="1" max="12" step="1" value="${esc(String(chaptersPerEpic()))}"></label>
