@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.61.0';
+const VERSION = '0.61.1';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -1228,10 +1228,11 @@ function chaptersPerEpic() {
 
 /** 采用一份篇章。 */
 /** 采用一份篇章。`entry` 传数字才会改「这一册写到第几章」（null = 不动，校准走这条）。 */
-async function applyEpic(epic, { live = null, quiet = false, entry = null } = {}) {
+async function applyEpic(epic, { live = null, quiet = false, entry = null, keepProgress = null, mode = 'establish' } = {}) {
     const fields = { ...epic };
     if (entry !== null && entry !== undefined) fields[EP.chapter] = Math.max(0, Math.round(Number(entry) || 0));
-    else delete fields[EP.chapter];      // 校准：进度由「写完一章就 +1」维护，不要被回复里的旧数字覆盖
+    else if (keepProgress !== null && keepProgress !== undefined) fields[EP.chapter] = Math.max(0, Math.round(Number(keepProgress) || 0));
+    else delete fields[EP.chapter];      // 进度由「写完一章就 +1」维护，不要被回复里的旧数字覆盖
     await patchEpic(fields, { live });
     const s = settings();
     // ★ 0.27.8：**换新的一部时，把上一部留下的那一章从主线那一栏清掉**。
@@ -1253,10 +1254,15 @@ async function applyEpic(epic, { live = null, quiet = false, entry = null } = {}
     if (!quiet) {
         const title = String(unwrap(fields[EP.title]) ?? '未命名');
         const total = epicChapterCount(fields);
+        const writtenNow = epicChapter(epicOf(rootOf()));
         // ⚠ 提示里**不许带大高潮**（用户提的：那是剧透）。想知道/想改就去「篇章」页点开看。
-        toast(entry !== null && entry > 0
-            ? `篇章《${title}》已按他实际做的事重新校准（共 ${total} 章）。`
-            : `篇章已定：《${title}》（共 ${total} 章）。`, 'success');
+        // ★ 0.61.1：三种任务的口气要分清 —— 校准/检查**都不是从第 1 章重来**，提示里得把这句说白，
+        //   否则用户会以为「校准完进度又回到第一章」。
+        toast(mode === 'establish'
+            ? `篇章已定：《${title}》（共 ${total} 章）—— 从第 1 章开始。`
+            : (mode === 'audit'
+                ? `篇章检查完毕：《${title}》（共 ${total} 章，仍在第 ${writtenNow + 1} 章）。`
+                : `篇章《${title}》已重新校准（共 ${total} 章，已写 ${writtenNow} 章不变）。`), 'success');
     }
     return true;
 }
@@ -4262,7 +4268,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
                 </select>
             </label>
         </div>
-        <p class="sd-dialog-hint">当前基调：${esc(currentTone)}　·　${rebuilding ? '本次是<b>重新定篇章</b>（换一部）' : '本次是<b>按现在的情况重新校准</b>（长线不丢，路线可改）'}<br>
+        <p class="sd-dialog-hint">当前基调：${esc(currentTone)}　·　${rebuilding ? '本次是<b>重新定篇章</b>（换一部，<b>进度从第 1 章开始</b>）' : '本次是<b>按现在的情况重新校准</b>（长线不丢，路线可改；<b>已经演过的章与进度都不动</b>）'}<br>
         ${pinHint('包括审查打回、自动换章')}<br>
         ${CRITIQUE_HINT}</p>
     `;
@@ -4685,6 +4691,27 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
             markFailed(key);
             return false;
         }
+        // ★ 0.61.1（用户报的）：校准 / 检查**绝不许动已经演过的章**，也不许把进度打回去。
+        //   以前只靠提示词里一句「已经写过的章一个字都不许动」——模型重排章表时照样能把前几章
+        //   换个说法重写、或者把整张表往前挪，于是用户看到「第一章内容还是老的，但进度回到第一章」。
+        //   现在落盘前按旧进度把前 N 章**原样钉回去**，进度也显式写回旧值。
+        const beforeEpic = epicOf(rootOf());
+        const beforeWritten = epicChapter(beforeEpic);
+        const beforeChapters = epicChapters(beforeEpic);
+        let keptProgress = null;
+        let restoredChapters = 0;
+        if (mode !== 'establish' && beforeWritten > 0 && beforeChapters.length) {
+            const pinnedCount = Math.min(beforeWritten, beforeChapters.length);
+            const incoming = epicChapters(epic).slice();
+            for (let i = 0; i < pinnedCount; i += 1) {
+                if (incoming[i] !== beforeChapters[i]) { incoming[i] = beforeChapters[i]; restoredChapters += 1; }
+            }
+            // 模型交的表太短（比已经演过的章还少）时，把旧表的后半段接回来，
+            // 否则「第 3 章」会凭空消失，而 已写 = 3 落在一张只有两章的榜上。
+            if (incoming.length < pinnedCount) incoming.push(...beforeChapters.slice(incoming.length, pinnedCount));
+            epic[EP.chapters] = incoming;
+            keptProgress = Math.min(beforeWritten, Math.max(pinnedCount, incoming.length));
+        }
         // ★ 检查（audit）：比对章表，把结论**念给用户听**（默认「照旧」才是正常结果）。
         if (mode === 'audit') {
             const before = epicChapters(epicOf(rootOf()));
@@ -4705,7 +4732,10 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
                 'info');
             console.info(`[故事导演] 篇章检查结果：${changed ? '有调整' : '照旧'}${verdict ? `｜${verdict}` : ''}`);
         }
-        await applyEpic(epic, { quiet: false, entry: progress });
+        if (restoredChapters) {
+            console.info(`[故事导演] 校准结果里改动了 ${restoredChapters} 条**已经演过**的章，已按原样钉回去（进度仍是第 ${beforeWritten} 章）。`);
+        }
+        await applyEpic(epic, { quiet: false, mode, entry: progress, keepProgress: keptProgress });
         if (origin && chatKey() !== origin) return false;
         if (outgoing && epicStarted(outgoing)) {
             rememberRetiredEpic(outgoing, { why: epicFinished(outgoing) ? 'finished' : 'replaced' });
