@@ -541,3 +541,28 @@ dialog.sd-dialog .sd-dialog-pin {
 #story-director-panel .sd-beats.sd-subdiv { margin-left: 14px; padding-left: 8px; border-left: 2px dashed rgba(170, 200, 250, 0.45); }
 #story-director-panel .sd-beats.sd-subdiv .sd-beat { font-size: 12px; opacity: 0.78; }
 #story-director-panel .sd-beats.sd-subdiv .sd-beat.is-now { opacity: 1; }
+
+/* ── 篇章页：章表列表（面板只有 460px 宽，一条章内容换行显示全文，不再挤在 textarea 里） ── */
+.sd-epic-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.sd-epic-list .sd-epic-item {
+    display: flex; gap: 7px; align-items: flex-start;
+    padding: 4px 7px; border-radius: 7px;
+    background: rgba(255, 255, 255, 0.035);
+    font-size: 12.5px; line-height: 1.55;
+}
+.sd-epic-list .sd-epic-item .sd-epic-mark { flex: 0 0 auto; width: 12px; text-align: center; opacity: 0.85; }
+.sd-epic-list .sd-epic-item .sd-epic-no { flex: 0 0 auto; opacity: 0.6; }
+.sd-epic-list .sd-epic-item .sd-epic-text { flex: 1 1 auto; min-width: 0; word-break: break-word; white-space: pre-wrap; }
+.sd-epic-list .sd-epic-item.is-done { opacity: 0.7; }
+.sd-epic-list .sd-epic-item.is-next { background: rgba(150, 180, 235, 0.16); border: 1px solid rgba(150, 180, 235, 0.35); }
+
+/* ── 宽体大窗（「看整部」那种；面板装不下的内容摊开看） ── */
+dialog.sd-dialog.sd-dialog-wide { width: min(920px, calc(100vw - 32px)); }
+dialog.sd-dialog .sd-epic-overview h3 { margin: 0 0 2px; font-size: 16px; }
+dialog.sd-dialog .sd-epic-overview h4 { margin: 16px 0 4px; font-size: 12.5px; opacity: 0.8; }
+dialog.sd-dialog .sd-epic-overview p { margin: 0; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+dialog.sd-dialog .sd-epic-overview .sd-ov-meta { font-size: 12px; opacity: 0.65; }
+dialog.sd-dialog .sd-epic-overview .sd-ov-foot { margin-top: 18px; }
+dialog.sd-dialog .sd-epic-overview .sd-epic-list { margin-top: 2px; font-size: 13px; }
+dialog.sd-dialog .sd-epic-overview details { margin-top: 14px; }
+dialog.sd-dialog .sd-epic-overview details > summary { cursor: pointer; font-size: 12px; opacity: 0.7; }

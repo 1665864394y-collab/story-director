@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.60.4';
+const VERSION = '0.61.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -3420,7 +3420,7 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
  * @returns {Promise<*>} 点中的按钮 result（emit 时会把 [data-field] 的值挂成 `result.fields`）；
  *                       按 Esc / 点遮罩关闭时回 null
  */
-function storyDialog({ title, body, actions = [] }) {
+function storyDialog({ title, body, actions = [], wide = false }) {
     return new Promise((resolve) => {
         // 同一时间只允许一个导演弹窗：先清掉可能残留的（Esc / 切页 / 重渲染都可能留下一个开着的）。
         for (const old of document.querySelectorAll('dialog.sd-dialog')) {
@@ -3429,7 +3429,8 @@ function storyDialog({ title, body, actions = [] }) {
         }
 
         const dialog = document.createElement('dialog');
-        dialog.className = 'sd-dialog';
+        // ★ 0.61.0：wide = 宽体大窗（看整部篇章那种，面板装不下的内容）
+        dialog.className = wide ? 'sd-dialog sd-dialog-wide' : 'sd-dialog';
         const box = document.createElement('div');
         box.className = 'sd-dialog-box';
 
@@ -7871,45 +7872,75 @@ function renderEpicTab() {
     const mainBox = mainOf(rootOf());
     const mainLive = Boolean(String(unwrap(mainBox[MAIN_TITLE]) ?? '').trim() || beatsOf(mainBox).length);
 
+    const marks = chapters.map((text, index) => {
+        const no = index + 1;
+        const kind = no <= written ? 'is-done' : (no === written + 1 ? 'is-next' : '');
+        const mark = no <= written ? '✔' : (no === written + 1 ? '▶' : '·');
+        return `<li class="sd-epic-item ${kind}"><span class="sd-epic-mark">${mark}</span>`
+            + `<span class="sd-epic-no">第 ${no} 章</span>`
+            + `<span class="sd-epic-text">${esc(text)}</span></li>`;
+    }).join('');
+    const progressNote = done
+        ? `这一部的 ${total} 章已经全部写完 —— 下一章开始时会自动定下一部，也可以现在点「重新定篇章（换一部）」。`
+        : `已写 ${written} / 共 ${total} 章　·　下一章是第 ${written + 1} 章`;
+
     host.innerHTML = `
         <div class="sd-card ${started ? 'sd-card-main' : ''}">
             <div class="sd-card-head">
                 <span class="sd-card-title">篇章（一部完整的大故事）</span>
                 <span class="sd-chip">${started ? (done ? `✔ 这一部 ${total} 章已写完` : `已写 ${written} / 共 ${total} 章`) : '还没有篇章'}</span>
+                ${started ? '<button type="button" class="sd-btn sd-epic-overview" title="在一张大窗里看整部（在争什么 / 章表 / 大高潮 / 伏笔 / 既成事实 / 当前这一章）">🔍 看整部</button>' : ''}
             </div>
             <label class="sd-field"><span>基调（决定这部大故事是什么型的故事；由你选，不由模型判断）</span><select name="tone">
                 ${toneOptions().map((item) => `<option value="${esc(item.value)}" ${toneOf(s.tone) === item.value ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
             </select></label>
-            <p class="sd-note"><b>基调</b>是给篇章与每一章的最高优先级创作方针；换完要点一次「重新定篇章（换一部）」才生效。
-            这里的<b>章表 / 大高潮 / 伏笔</b>都可以手改 —— 每行一章，<b>✔ 已写 · ▶ 正在写 · · 还没写</b>。</p>
-            ${!started ? fieldPromptDirectory('epic') : ''}
-            ${started ? `
-                <label class="sd-field"><span>标题</span><input name="epic-title" value="${esc(String(unwrap(epic[EP.title]) ?? ''))}">${fieldPromptHint('epic_title')}</label>
-                <label class="sd-field"><span>篇章概述</span><textarea name="epic-line" rows="3">${esc(String(unwrap(epic[EP.line]) ?? ''))}</textarea>${fieldPromptHint('epic_line')}</label>
-                <label class="sd-field"><span>章内容（<b>一条一章，连续编号</b>。✔ = 已写、▶ = 正在写、· = 还没写）</span>${total ? `<span class="sd-epic-progress">${done ? '这一部已经写完 —— 点「重新定篇章（换一部）」开新的一部' : `下一章是第 ${written + 1} 章`}</span>` : ''}<textarea name="epic-chapters" rows="${Math.max(4, total + 1)}">${esc(chapters.map((text, i) => `${i + 1}. ${text}`).join('\n'))}</textarea>${fieldPromptHint('epic_chapters')}</label>
-                <details class="sd-fold sd-spoiler">
-                    <summary>大高潮（${climax ? '已定' : '还没定'}）· 点开看内容<b>（会剧透）</b></summary>
-                    <label class="sd-field"><span>大高潮</span><input name="epic-climax" value="${esc(climax)}" placeholder="例如：第 3 章 · 武道会决赛那场">${fieldPromptHint('epic_climax')}</label>
-                </details>
-                <label class="sd-field"><span>伏笔（用「；」分开）</span><textarea name="epic-hooks" rows="2">${esc(hooks.join('；'))}</textarea>${fieldPromptHint('epic_hooks')}</label>
-                <label class="sd-field"><span>既成事实（不可撤销）</span><textarea name="epic-ledger" rows="2">${esc(String(unwrap(epic[EP.ledger]) ?? ''))}</textarea>${fieldPromptHint('epic_ledger')}</label>
-                <div class="sd-row">
-                    <button type="button" class="sd-btn sd-save-epic">保存篇章</button>
-                    <button type="button" class="sd-btn sd-evolve-epic">按现在的情况重新校准</button>
-                    <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
-                    <button type="button" class="sd-btn sd-btn-danger sd-clear-plan" title="把这一部与当前这一章整个删掉，等它自然重新生成">清空篇章与主线</button>
-                    <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
-                </div>
-                ${done ? '<p class="sd-note">✔ 这一部的章表已经全部写完 —— 下一章开始时会自动请神谕<b>定下一部篇章</b>（也可以现在点「重新定篇章」）。</p>' : ''}` : `
-                <div class="sd-row">
-                    <button type="button" class="sd-btn sd-rebuild-epic">现在定一部篇章</button>
-                    ${mainLive ? '<button type="button" class="sd-btn sd-btn-danger sd-clear-plan" title="把当前主线的章目标与所有拍删掉，等它自然重新生成">清空主线</button>' : ''}
-                    <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
-                </div>
-                <p class="sd-note">${s.autoEpic ? '自动：聊满 2 轮、还没有拍列表时，会自动定篇章，然后才开第一章。' : '自动定篇章是关着的：只在「设定」页打开，或点上面的按钮。'}</p>`}
+            <p class="sd-note"><b>基调</b>是给篇章与每一章的最高优先级创作方针；换完要点一次「重新定篇章（换一部）」才生效。</p>
+            ${!started ? fieldPromptDirectory('epic') : `
+            <label class="sd-field"><span>标题</span><input name="epic-title" value="${esc(String(unwrap(epic[EP.title]) ?? ''))}">${fieldPromptHint('epic_title')}</label>
+            <label class="sd-field"><span>篇章概述（这一部在争什么）</span><textarea name="epic-line" rows="3">${esc(String(unwrap(epic[EP.line]) ?? ''))}</textarea>${fieldPromptHint('epic_line')}</label>`}
         </div>
+        ${started ? `
+        <div class="sd-card">
+            <div class="sd-card-head">
+                <span class="sd-card-title">章表</span>
+                <span class="sd-chip ${done ? 'is-ok' : ''}">${progressNote}</span>
+            </div>
+            ${total ? `<ol class="sd-epic-list">${marks}</ol>` : '<p class="sd-note">还没有章 —— 点「重新定篇章」或「按现在的情况重新校准」让它排一次。</p>'}
+            <details class="sd-fold">
+                <summary>✏️ 直接改章表（一条一行；编号会自动重排）</summary>
+                <div class="sd-fold-body">
+                    <textarea name="epic-chapters" rows="${Math.max(4, total + 1)}">${esc(chapters.map((text, i) => `${i + 1}. ${text}`).join('\n'))}</textarea>${fieldPromptHint('epic_chapters')}
+                </div>
+            </details>
+        </div>
+        <div class="sd-card">
+            <div class="sd-card-head"><span class="sd-card-title">线索与底线</span></div>
+            <details class="sd-fold sd-spoiler">
+                <summary>大高潮（${climax ? '已定' : '还没定'}）· 点开看内容<b>（会剧透）</b></summary>
+                <div class="sd-fold-body">
+                    <label class="sd-field"><span>大高潮</span><input name="epic-climax" value="${esc(climax)}" placeholder="例如：第 3 章 · 武道会决赛那场">${fieldPromptHint('epic_climax')}</label>
+                </div>
+            </details>
+            <label class="sd-field"><span>伏笔（用「；」分开）</span><textarea name="epic-hooks" rows="2">${esc(hooks.join('；'))}</textarea>${fieldPromptHint('epic_hooks')}</label>
+            <label class="sd-field"><span>既成事实（不可撤销）</span><textarea name="epic-ledger" rows="2">${esc(String(unwrap(epic[EP.ledger]) ?? ''))}</textarea>${fieldPromptHint('epic_ledger')}</label>
+        </div>
+        <div class="sd-card">
+            <div class="sd-row">
+                <button type="button" class="sd-btn sd-btn-primary sd-save-epic">保存篇章</button>
+                <button type="button" class="sd-btn sd-evolve-epic">按现在的情况重新校准</button>
+                <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
+                <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
+                <button type="button" class="sd-btn sd-btn-danger sd-clear-plan" title="把这一部与当前这一章整个删掉，等它自然重新生成">清空篇章与主线</button>
+            </div>
+            ${done ? '<p class="sd-note">✔ 这一部的章表已经全部写完 —— 下一章开始时会自动请神谕<b>定下一部篇章</b>（也可以现在点「重新定篇章」）。</p>' : ''}
+        </div>` : `
+        <div class="sd-row">
+            <button type="button" class="sd-btn sd-btn-primary sd-rebuild-epic">现在定一部篇章</button>
+            ${mainLive ? '<button type="button" class="sd-btn sd-btn-danger sd-clear-plan" title="把当前主线的章目标与所有拍删掉，等它自然重新生成">清空主线</button>' : ''}
+            <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
+        </div>
+        <p class="sd-note">${s.autoEpic ? '自动：聊满 2 轮、还没有拍列表时，会自动定篇章，然后才开第一章。' : '自动定篇章是关着的：只在「设定」页打开，或点上面的按钮。'}</p>`}
         ${archivedEpicSection()}`;
-
     host.querySelector('[name="tone"]')?.addEventListener('change', (event) => {
         const picked = toneOf(event.target.value);
         settings().tone = picked;
@@ -7927,6 +7958,80 @@ function renderEpicTab() {
     });
     host.querySelector('.sd-clear-plan')?.addEventListener('click', () => { void confirmClearStoryPlan(); });
     host.querySelector('.sd-export-log')?.addEventListener('click', () => { void exportStoryLog(); });
+    host.querySelector('.sd-epic-overview')?.addEventListener('click', () => { openEpicOverview(); });
+}
+
+/**
+ * ★ 0.61.0（用户提的）：「看整部」大窗 —— 面板只有 460px 宽，篇章内容全挤在一张卡里根本读不下来。
+ * 这里把整部摊开在一张大窗里（只读）：在争什么 / 章表 / 大高潮 / 伏笔 / 既成事实 / 当前这一章，
+ * 外加一颗「复制全文」。要改还是回面板改（这里不做编辑，避免和保存逻辑两条路）。
+ */
+function openEpicOverview() {
+    const epic = epicOf(rootOf());
+    if (!epicStarted(epic)) { toast('还没有篇章 —— 先定一部。', 'info'); return; }
+    const title = String(unwrap(epic[EP.title]) ?? '').trim();
+    const line = String(unwrap(epic[EP.line]) ?? '').trim();
+    const climax = epicClimax(epic);
+    const ledger = String(unwrap(epic[EP.ledger]) ?? '').trim();
+    const hooks = epicHooks(epic);
+    const chapters = epicChapters(epic);
+    const written = epicChapter(epic);
+    const done = epicFinished(epic);
+    const main = mainOf(rootOf());
+    const beats = beatsOf(main);
+    const cur = currentBeat(main);
+    const mainTitle = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
+    const mainGoal = String(unwrap(main[MAIN_GOAL]) ?? '').trim();
+
+    const chapterList = chapters.map((text, index) => {
+        const no = index + 1;
+        const kind = no <= written ? 'is-done' : (no === written + 1 ? 'is-next' : '');
+        const mark = no <= written ? '✔' : (no === written + 1 ? '▶' : '·');
+        return `<li class="sd-epic-item ${kind}"><span class="sd-epic-mark">${mark}</span>`
+            + `<span class="sd-epic-no">第 ${no} 章</span>`
+            + `<span class="sd-epic-text">${esc(text)}</span></li>`;
+    }).join('');
+    const beatList = beats.map((text, index) => {
+        const no = index + 1;
+        const kind = no < cur ? 'is-done' : (no === cur ? 'is-next' : '');
+        return `<li class="sd-epic-item ${kind}"><span class="sd-epic-no">第 ${no} 拍</span>`
+            + `<span class="sd-epic-text">${esc(String(unwrap(text) ?? ''))}</span></li>`;
+    }).join('');
+
+    const plain = [
+        `《${title || '未命名'}》　共 ${chapters.length} 章，已写 ${written} 章${done ? '（已写完）' : ''}`,
+        line ? `\n在争什么：${line}` : '',
+        chapters.length ? `\n章表：\n${chapters.map((text, i) => `${i + 1 <= written ? '✔' : (i + 1 === written + 1 ? '▶' : '·')} 第 ${i + 1} 章：${text}`).join('\n')}` : '',
+        climax ? `\n大高潮：${climax}` : '',
+        hooks.length ? `\n伏笔：${hooks.join('；')}` : '',
+        ledger ? `\n既成事实：${ledger}` : '',
+        mainTitle || beats.length ? `\n当前这一章：${mainTitle}${mainGoal ? `（目标：${mainGoal}）` : ''}`
+            + (beats.length ? `\n${beats.map((text, i) => `${i + 1}. ${String(unwrap(text) ?? '')}`).join('\n')}` : '') : '',
+    ].filter(Boolean).join('\n');
+
+    const body = document.createElement('div');
+    body.className = 'sd-epic-overview';
+    body.innerHTML = `
+        <h3>《${esc(title || '未命名')}》</h3>
+        <p class="sd-ov-meta">共 ${chapters.length} 章 · 已写 ${written} 章${done ? ' · ✔ 这一部写完了' : ''}</p>
+        <section><h4>在争什么</h4><p>${line ? esc(line) : '（还没写）'}</p></section>
+        <section><h4>章表（✔ 已写 · ▶ 正在写 · · 还没写）</h4>
+            ${chapters.length ? `<ol class="sd-epic-list">${chapterList}</ol>` : '<p>（还没有章）</p>'}
+        </section>
+        <details class="sd-fold sd-spoiler"><summary>大高潮（${climax ? '已定' : '还没定'}）· 点开看<b>（会剧透）</b></summary>
+            <p>${climax ? esc(climax) : '（还没定）'}</p></details>
+        <section><h4>伏笔</h4><p>${hooks.length ? esc(hooks.join('；')) : '（没有还没兑现的伏笔）'}</p></section>
+        <section><h4>既成事实</h4><p>${ledger ? esc(ledger) : '（没记）'}</p></section>
+        ${(mainTitle || beats.length) ? `<section><h4>当前这一章${mainTitle ? `：${esc(mainTitle)}` : ''}${mainGoal ? `（目标：${esc(mainGoal)}）` : ''}</h4>
+            ${beats.length ? `<ol class="sd-epic-list">${beatList}</ol>` : '<p>（还没有拍）</p>'}</section>` : ''}
+        <p class="sd-ov-foot"><button type="button" class="sd-btn sd-ov-copy">复制成纯文本</button></p>
+    `;
+    body.querySelector('.sd-ov-copy')?.addEventListener('click', () => {
+        const write = navigator.clipboard?.writeText?.(plain);
+        if (write?.then) write.then(() => toast('整部篇章已复制。', 'success'), () => toast('复制失败 —— 手动选中文字也可以。', 'warning'));
+        else toast('这个环境不支持直接复制 —— 手动选中文字也可以。', 'info');
+    });
+    void storyDialog({ title: '整部篇章', body, wide: true, actions: [{ label: '关闭', result: null, kind: 'ok' }] });
 }
 
 /** 保存篇章手改。 */

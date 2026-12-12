@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>篇章页预览</title>
+<link rel="stylesheet" href="../style.css">
+<style>
+  body { margin: 0; padding: 18px; background: #14141b; color: #e8e8ee; font-family: system-ui, "Microsoft YaHei", sans-serif;
+         display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
+  /* 模拟真实面板：460px 宽、内部滚动 */
+  #story-director-panel { width: min(460px, calc(100vw - 24px)); max-height: 78vh; overflow-y: auto;
+      background: var(--SmartThemeBlurTintColor, #20202bef); border: 1px solid rgba(160,175,215,.35);
+      border-radius: 14px; padding: 10px; }
+  .sd-page { display: block; }
+  .fake-note { font-size: 12px; opacity: .5; margin: 0 0 10px; }
+</style>
+</head><body>
+<p class="fake-note" style="width:100%">左边 = 面板里的篇章页（460px 宽，也就是你平时看到的那个小窗）</p>
+<div id="story-director-panel"><section class="sd-page sd-epic-tab">
+  <div class="sd-card sd-card-main">
+    <div class="sd-card-head">
+      <span class="sd-card-title">篇章（一部完整的大故事）</span>
+      <span class="sd-chip">已写 2 / 共 4 章</span>
+      <button type="button" class="sd-btn sd-epic-overview">🔍 看整部</button>
+    </div>
+    <label class="sd-field"><span>基调（决定这部大故事是什么型的故事；由你选，不由模型判断）</span>
+      <select name="tone"><option>冒险</option></select></label>
+    <p class="sd-note"><b>基调</b>是给篇章与每一章的最高优先级创作方针；换完要点一次「重新定篇章（换一部）」才生效。</p>
+    <label class="sd-field"><span>标题</span><input name="epic-title" value="旧画册的线索"></label>
+    <label class="sd-field"><span>篇章概述（这一部在争什么）</span>
+      <textarea name="epic-line" rows="3">她要在导师与自己的画之间选一个：画室的位置、评奖的名额、以及那份她一直不敢承认的天赋。</textarea></label>
+  </div>
+  <div class="sd-card">
+    <div class="sd-card-head">
+      <span class="sd-card-title">章表</span>
+      <span class="sd-chip">已写 2 / 共 4 章　·　下一章是第 3 章</span>
+    </div>
+    <ol class="sd-epic-list">
+      <li class="sd-epic-item is-done"><span class="sd-epic-mark">✔</span><span class="sd-epic-no">第 1 章</span><span class="sd-epic-text">她第一次在画室通宵，被导师撞见，两人因为一笔颜色吵起来，画被撕掉一半。</span></li>
+      <li class="sd-epic-item is-done"><span class="sd-epic-mark">✔</span><span class="sd-epic-no">第 2 章</span><span class="sd-epic-text">她把撕掉的画重新裱起来，投稿评奖；名单出来时，她的名字被换成了导师的另一个学生。</span></li>
+      <li class="sd-epic-item is-next"><span class="sd-epic-mark">▶</span><span class="sd-epic-no">第 3 章</span><span class="sd-epic-text">她去找评奖的经办人问清楚，撞见那学生正在替导师处理一件更麻烦的旧事；她拿到的不是解释，是一个把柄。</span></li>
+      <li class="sd-epic-item"><span class="sd-epic-mark">·</span><span class="sd-epic-no">第 4 章</span><span class="sd-epic-text">决赛那天她把画换掉了。</span></li>
+    </ol>
+    <details class="sd-fold">
+      <summary>✏️ 直接改章表（一条一行；编号会自动重排）</summary>
+      <div class="sd-fold-body"><textarea name="epic-chapters" rows="5">1. 她第一次在画室通宵…</textarea></div>
+    </details>
+  </div>
+  <div class="sd-card">
+    <div class="sd-card-head"><span class="sd-card-title">线索与底线</span></div>
+    <details class="sd-fold sd-spoiler">
+      <summary>大高潮（已定）· 点开看内容<b>（会剧透）</b></summary>
+      <div class="sd-fold-body"><label class="sd-field"><span>大高潮</span><input name="epic-climax" value="第 4 章 · 决赛那场换画"></label></div>
+    </details>
+    <label class="sd-field"><span>伏笔（用「；」分开）</span><textarea name="epic-hooks" rows="2">导师桌上那份旧名单；她没交出去的那张素描</textarea></label>
+    <label class="sd-field"><span>既成事实（不可撤销）</span><textarea name="epic-ledger" rows="2">评奖名额已经被换过一次；导师知道她看过那份名单。</textarea></label>
+  </div>
+  <div class="sd-card">
+    <div class="sd-row">
+      <button type="button" class="sd-btn sd-btn-primary sd-save-epic">保存篇章</button>
+      <button type="button" class="sd-btn sd-evolve-epic">按现在的情况重新校准</button>
+      <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
+      <button type="button" class="sd-btn sd-export-log">导出记录</button>
+      <button type="button" class="sd-btn sd-btn-danger sd-clear-plan">清空篇章与主线</button>
+    </div>
+  </div>
+</section></div>
+
+<!-- 右边：看整部的大窗内容（真实是 <dialog class="sd-dialog sd-dialog-wide">） -->
+<dialog class="sd-dialog sd-dialog-wide" open style="position:static;display:block;width:min(920px,calc(100vw - 32px))">
+  <div class="sd-dialog-box">
+    <div class="sd-dialog-head">整部篇章</div>
+    <div class="sd-dialog-body">
+      <div class="sd-epic-overview">
+        <h3>《旧画册的线索》</h3>
+        <p class="sd-ov-meta">共 4 章 · 已写 2 章</p>
+        <section><h4>在争什么</h4><p>她要在导师与自己的画之间选一个：画室的位置、评奖的名额、以及那份她一直不敢承认的天赋。</p></section>
+        <section><h4>章表（✔ 已写 · ▶ 正在写 · · 还没写）</h4>
+          <ol class="sd-epic-list">
+            <li class="sd-epic-item is-done"><span class="sd-epic-mark">✔</span><span class="sd-epic-no">第 1 章</span><span class="sd-epic-text">她第一次在画室通宵，被导师撞见，两人因为一笔颜色吵起来，画被撕掉一半。</span></li>
+            <li class="sd-epic-item is-done"><span class="sd-epic-mark">✔</span><span class="sd-epic-no">第 2 章</span><span class="sd-epic-text">她把撕掉的画重新裱起来，投稿评奖；名单出来时，她的名字被换成了导师的另一个学生。</span></li>
+            <li class="sd-epic-item is-next"><span class="sd-epic-mark">▶</span><span class="sd-epic-no">第 3 章</span><span class="sd-epic-text">她去找评奖的经办人问清楚，撞见那学生正在替导师处理一件更麻烦的旧事；她拿到的不是解释，是一个把柄。</span></li>
+            <li class="sd-epic-item"><span class="sd-epic-mark">·</span><span class="sd-epic-no">第 4 章</span><span class="sd-epic-text">决赛那天她把画换掉了。</span></li>
+          </ol>
+        </section>
+        <details class="sd-fold sd-spoiler"><summary>大高潮（已定）· 点开看<b>（会剧透）</b></summary><p>第 4 章 · 决赛那场换画</p></details>
+        <section><h4>伏笔</h4><p>导师桌上那份旧名单；她没交出去的那张素描</p></section>
+        <section><h4>既成事实</h4><p>评奖名额已经被换过一次；导师知道她看过那份名单。</p></section>
+        <section><h4>当前这一章：通宵之后（目标：弄清名额是怎么被换的）</h4>
+          <ol class="sd-epic-list">
+            <li class="sd-epic-item is-done"><span class="sd-epic-no">第 1 拍</span><span class="sd-epic-text">她去经办处问，被挡回来。</span></li>
+            <li class="sd-epic-item is-next"><span class="sd-epic-no">第 2 拍</span><span class="sd-epic-text">她在走廊听见那学生跟人通电话。</span></li>
+          </ol>
+        </section>
+        <p class="sd-ov-foot"><button type="button" class="sd-btn sd-ov-copy">复制成纯文本</button></p>
+      </div>
+    </div>
+    <div class="sd-dialog-actions"><button type="button" class="sd-btn sd-btn-primary">关闭</button></div>
+  </div>
+</dialog>
+</body></html>
