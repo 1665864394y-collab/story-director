@@ -1,5 +1,21 @@
 # 更新记录
 
+## 0.63.3（自用分支）
+
+- **找到「每一拍内容变少了」的真实原因：酒馆里装了两份故事导演，而且都在跑。**
+  安装目录里同时有 `third-party/story-director`（上游原版 0.49.4）和 `third-party/story-director-self`（自用版），
+  `settings.json` 的 `disabledExtensions` 里**没有任何一个被禁用**。两者的扩展 ID 都是 `story-director`，
+  注入槽位名也都是 `story-director-main` / `-contract` / … —— 于是：
+  - 两边都监听同一条回复、各自跑一次 `evaluateDirector()` → **一拍被推两次**，一拍照样只演一小段就过去了；
+  - 两边都往同一个注入槽位写「这一拍」的引导 → 后写的覆盖前写的，正文模型看到的引导在两套之间跳；
+  - 两边共用同一份设置（`extension_settings['story-director']`），互相补默认值、互相覆盖字段。
+- 修：**自用版改用独立的设置键 `story-director-self`**（`store()` 第一次升级时把老键整份搬过来，只搬一次），
+  并把 `ID` 拆成 `ID = 'story-director-self'` + `LEGACY_ID = 'story-director'`。
+- 加**扩展冲突自检**：`duplicateDirectorNotice()` 读酒馆的 `extensionNames` / `disabledExtensions`，
+  发现两份同时启用就在「现在」页顶部显示红条、并在控制台 warn 一句（说明一拍会被推两次、注入会互相覆盖）。
+- **仍然建议手动停用上游那份**（扩展页取消勾选「故事导演（自动推进剧情）」）—— 注入槽位名没改，
+  两份都在跑时后写的还是会覆盖前写的，只是现在至少会明确报警。
+- 测试：47 个测试文件全绿。
 ## 0.63.2（自用分支）
 
 - **主线（章）提示词「到底改没改」有了可复现的核对工具**（用户追问「不是篇章，是根据篇章生成主线的那个」）：

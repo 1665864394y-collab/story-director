@@ -60,14 +60,24 @@ import {
     outlineAnchorIssue, parseOutlineReceipt,
 } from './model.js';
 
-const ID = 'story-director';
+const ID = 'story-director-self';
+/**
+ * ★ 0.63.3：上游原版用的设置键。
+ *
+ * 以前我们的 ID 也是 `'story-director'` —— 和上游一模一样。后果不是"看起来像"：
+ * `extension_settings` 是**按 ID 共用**的，两个实例会互相补默认值、互相覆盖字段；
+ * 更要命的是两边都监听同一条回复、各自 `evaluateDirector()` 推一次拍，
+ * 于是**一拍常常只演一小段就被推进了**（用户报的「每一拍内容变少了」）。
+ * 现在自用版用独立的键，老键只在第一次升级时被搬一次（见 store()）。
+ */
+const LEGACY_ID = 'story-director';
 const PLUGIN_WORLD = '故事导演';
 const SCHEMA_VERSION = 1;
 /**
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.63.2';
+const VERSION = '0.63.3';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -650,7 +660,18 @@ function defaults() {
 // 阶段二：持久化 / 聊天切片
 
 function store() {
-    if (!isPlainObject(extension_settings[ID])) extension_settings[ID] = defaults();
+    if (!isPlainObject(extension_settings[ID])) {
+        // ★ 0.63.3：自用版**不再与上游原版共用一份设置**（以前 ID 都是 'story-director'，
+        //   两份扩展同时启用时，谁后写谁赢，新字段还会被对方的 schema 补默认值冲掉）。
+        //   第一次升级到这里：老键里真有东西就整份搬过来，只搬一次。
+        const legacy = extension_settings.LEGACY_ID;
+        if (isPlainObject(legacy) && Object.keys(legacy).length) {
+            extension_settings[ID] = JSON.parse(JSON.stringify(legacy));
+            console.info('[故事导演] 设置已从上游同名键（story-director）搬到自用版自己的键（story-director-self）——只搬这一次。');
+        } else {
+            extension_settings[ID] = defaults();
+        }
+    }
     const box = extension_settings[ID];
     for (const [key, value] of Object.entries(DEFAULT)) {
         if (!(key in box)) box[key] = JSON.parse(JSON.stringify(value));
@@ -6477,7 +6498,9 @@ function renderNowTab() {
                 return `<li class="sd-beat ${index + 1 === subdivNow ? 'is-now' : ''}">${esc(`${mark} ${subdiv.beat}.${index + 1} ${text}`)}</li>`;
             }).join('')}</ul>` : '';
 
+    const dupWarning = duplicateDirectorNotice();
     host.innerHTML = `
+        ${dupWarning ? `<p class="sd-conflict"><b>⚠ 扩展冲突</b><br>${esc(dupWarning)}</p>` : ''}
         <div class="sd-card sd-card-main">
             <div class="sd-card-head">
                 <span class="sd-card-title">${mode === 'interlude' ? `间章 · ${esc(ilTitle || '一段日常')}` : esc(title || '未开篇')}</span>
@@ -8646,8 +8669,34 @@ function coopSceneChanged(occupied) {
 
 // 阶段十六：启动
 
+/**
+ * ★ 0.63.3（用户报的「每一拍内容都变少了」很可能就是它）：检测
+ * **上游原版 `story-director` 与自用版 `story-director-self` 同时启用**。
+ *
+ * 两份都会监听「回复到了」然后各自 `evaluateDirector()` 推一次拍，
+ * 也各自往正文里注入一次「这一拍」的引导 —— 结果就是**一拍只演一小段就被推进**、
+ * 注入还互相覆盖。返回空串 = 没冲突。
+ */
+function duplicateDirectorNotice() {
+    try {
+        const ctx = window.SillyTavern?.getContext?.() || {};
+        const names = Array.isArray(ctx.extensionNames) ? ctx.extensionNames.map(String) : [];
+        const disabled = Array.isArray(ctx.disabledExtensions) ? ctx.disabledExtensions.map(String) : [];
+        const isOff = (name) => disabled.some((item) => item === name || String(item).endsWith('/' + name));
+        const hasUpstream = names.some((item) => item === 'story-director' || /\/story-director$/.test(item));
+        const hasSelf = names.some((item) => item === 'story-director-self' || /\/story-director-self$/.test(item));
+        if (!hasUpstream || !hasSelf) return '';
+        if (isOff('story-director') || isOff('story-director-self')) return '';
+        return '酒馆扩展页里**两个故事导演同时开着**：`story-director`（上游原版）和 `story-director-self`（自用版）。'
+            + '两份都会各推一次拍、各注入一次引导 —— 一拍往往只演一小段就被推进，注入还会互相覆盖。'
+            + '请只留**自用版**，把上游那份（显示名「故事导演（自动推进剧情）」）关掉。';
+    } catch { return ''; }
+}
+
 function init() {
     if (!settings().enabled) return;
+    const dup = duplicateDirectorNotice();
+    if (dup) console.warn('[故事导演] ' + dup);
     if (!document.body) { window.setTimeout(init, 500); return; }
     // ★ 0.58.0：以前是「document 里有一颗同名节点就直接 return」—— 那颗若已经不在 body 里
     //   （ST 重建容器留下的孤儿），整个 init 就被跳过：面板与悬浮球都不会重建。

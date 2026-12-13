@@ -593,3 +593,14 @@ dialog.sd-dialog .sd-prompt-log .sd-prompt-text {
 dialog.sd-dialog .sd-prompt-log .sd-prompt-stat { font-size: 12px; opacity: 0.7; margin: 8px 0 2px; }
 dialog.sd-dialog .sd-prompt-log details.sd-fold { margin-top: 12px; }
 dialog.sd-dialog .sd-prompt-log details > summary { cursor: pointer; font-weight: 600; font-size: 12px; opacity: 0.82; }
+/* ── 扩展冲突提示（上游原版与自用版同时启用） ── */
+#story-director-panel .sd-conflict {
+    margin: 0 0 8px;
+    padding: 9px 11px;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: #ffd9d9;
+    background: rgba(200, 70, 70, 0.18);
+    border: 1px solid rgba(240, 130, 130, 0.55);
+    border-radius: 9px;
+}
