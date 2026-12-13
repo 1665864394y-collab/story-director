@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>提示词查看器预览</title>
+<link rel="stylesheet" href="../style.css">
+<style>
+  body { margin:0; padding:24px; background:#14141b; color:#e8e8ee; font-family:system-ui,"Microsoft YaHei",sans-serif; }
+</style></head><body>
+<dialog class="sd-dialog sd-dialog-wide" open style="position:static;display:block;max-height:none;width:min(920px,calc(100vw - 48px))">
+  <div class="sd-dialog-box">
+    <div class="sd-dialog-head">发给模型的提示词</div>
+    <div class="sd-dialog-body">
+      <div class="sd-prompt-log">
+        <div class="sd-dialog-row">
+          <label class="sd-dialog-field"><span>看哪一次（新的在上）</span>
+            <select data-field="pick"><option>10:12:31 · 篇章 · 41283 字</option><option>10:08:02 · 细分 · 18244 字</option></select>
+          </label>
+        </div>
+        <p class="sd-dialog-hint sd-prompt-stat">任务：篇章　·　system 33120 字　·　user 8163 字　·　合计 41283 字</p>
+        <details class="sd-fold" open><summary>① 系统提示词（system）</summary>
+          <pre class="sd-prompt-text">你是「故事导演」的**篇章设计师**，为一个正在进行的角色扮演服务。
+你的唯一任务：**按 {{user}} 实际做了什么，重新校准这一部篇章**（只改**还没写**的那几章）。
+
+规则优先级：用户在本插件里明确提出来的要求 > 本提示词里的设计规则 > 角色卡自带设定（只作可选参考）。
+
+=== 防重复 ===
+已经走过的章（不要重演，也不要换个说法再来一遍）：夜谈、通宵之后
+已经用过的标题：旧画册的线索、名单
+
+=== 近期对话 ===
+Ａ: 她把撕掉的那半张画重新裱起来，手指在纸背上抹平折痕……
+Ｂ: 账本的事，你打算什么时候说？</pre>
+        </details>
+        <details class="sd-fold" open><summary>② 用户消息（user）</summary>
+          <pre class="sd-prompt-text">=== 当前 故事导演 状态（已按本次任务裁剪：只给相关的那些）===
+【篇章】《旧画册的线索》　共 4 章，已写到第 2 章
+在争什么：她要在导师与自己的画之间选一个。
+章内容（一条一章）：
+　✔ 第 1 章：她第一次在画室通宵……
+　✔ 第 2 章：名单出来时，她的名字被换成了导师的另一个学生。
+　▶ 第 3 章：她去找经办人问清楚……
+
+=== 用户的额外要求（优先满足）===
+第 3 章我想改成她自己去查账，别靠别人提醒。</pre>
+        </details>
+        <div class="sd-row"><button type="button" class="sd-btn sd-prompt-copy">复制全文（system + user）</button></div>
+        <p class="sd-dialog-hint">这就是插件**原样交给神谕**的两条消息。神谕那边若还叠了它自己的包装，那一段不在这里。</p>
+      </div>
+    </div>
+    <div class="sd-dialog-actions"><button type="button" class="sd-btn sd-btn-primary">关闭</button></div>
+  </div>
+</dialog>
+</body></html>

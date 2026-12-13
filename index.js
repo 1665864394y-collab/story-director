@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.62.0';
+const VERSION = '0.63.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -3790,6 +3790,28 @@ function abortGenerate() {
 const failedKeys = new Map();
 /** ★ 0.32.1：最近一次请求的字数（system + user）—— 失败时一起报出来，能看出是不是请求太肥。 */
 let lastRequestChars = 0;
+/**
+ * ★ 0.63.0（用户提的）：**最近几次真正交出去的设计请求原文**（system + user 两条），
+ * 面板上「👁 提示词」直接看，不用开控制台。
+ *
+ * 只放内存（最多 6 条，按聊天分）—— 里面是世界书 + 对话全文，落盘既没必要也占地方。
+ * 记的是 `configuredSystemPrompt()` 处理之后的**最终** system（字段改写、钉住的要求都在里面了），
+ * 不是面板上那段模板。
+ */
+const ORACLE_REQUEST_KEEP = 6;
+const oracleRequests = [];
+const ORACLE_TASK_LABELS = { epic: '篇章', chapter: '章', interlude: '间章', subdiv: '细分', thread: '支线', side: '插曲' };
+
+function rememberOracleRequest({ task, system, user }) {
+    oracleRequests.push({
+        at: Date.now(),
+        chat: chatKey(),
+        task: String(task || ''),
+        system: String(system ?? ''),
+        user: String(user ?? ''),
+    });
+    while (oracleRequests.length > ORACLE_REQUEST_KEEP) oracleRequests.shift();
+}
 const GENERATE_RETRY_BACKOFF = 90 * 1000;
 const PROVIDER_RETRY_BACKOFF = 5 * 60 * 1000;
 function markFailed(key, ms = GENERATE_RETRY_BACKOFF) { failedKeys.set(key, { at: Date.now(), ms }); }
@@ -3943,6 +3965,9 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
     const system = configuredSystemPrompt(builtin, { task, regenerate, rejected, keep, remaining, epicMode: taskOpts.epicMode });
     if (!current()) return ORACLE_CANCELLED;
     lastRequestChars = String(system).length + String(user).length;
+    // ★ 0.63.0：留一份原文给「👁 提示词」看（只放内存，最多 6 条）；
+    //   带 typeof 守卫：测试把 askOracle 单独切出来跑时没有这个函数。
+    if (typeof rememberOracleRequest === 'function') rememberOracleRequest({ task, system, user });
     // ⚠ **绝不往神谕窗口里写东西**（这一条是补事故）。
     //   这里以前用 api.appendReply() 把「导演请求全文」和「模型原始回复」追加进神谕的对话里 ——
     //   后果有两个，都很难绷：
@@ -6518,6 +6543,7 @@ function renderNowTab() {
             <p class="sd-note sd-pacing">${esc(pacingHint())}</p>
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-toggle-director">${s.autoDirector ? '关掉总开关' : '打开总开关'}</button>
+                <button type="button" class="sd-btn sd-prompt-log-btn" title="看插件原样交出去的那两条消息（system + user 全文）">👁 提示词</button>
                 <button type="button" class="sd-btn sd-clear-story">清空这个故事</button>
             </div>
         </div>
@@ -6560,6 +6586,8 @@ function renderNowTab() {
     host.querySelector('.sd-manage-thread')?.addEventListener('click', () => { settings().tab = 'side'; save(); render(); });
     host.querySelector('.sd-manage-interlude')?.addEventListener('click', () => { settings().tab = 'side'; save(); render(); });
     host.querySelector('.sd-toggle-director')?.addEventListener('click', () => { toggleMaster(); });
+    // ★ 0.63.0：看原样交出去的那两条消息（system + user）
+    host.querySelector('.sd-prompt-log-btn')?.addEventListener('click', () => { openPromptLog(); });
     host.querySelector('.sd-clear-story')?.addEventListener('click', () => { void clearStory(); });
     host.querySelector('.sd-start-interlude')?.addEventListener('click', () => {
         // ★ 0.50.0：开间章也先问一句 —— 想让它换个场合/别写成第二个主线，得有地方说。
@@ -8219,6 +8247,73 @@ function openEpicOverview() {
         else toast('这个环境不支持直接复制 —— 手动选中文字也可以。', 'info');
     });
     void storyDialog({ title: '整部篇章', body, wide: true, actions: [{ label: '关闭', result: null, kind: 'ok' }] });
+}
+
+/** 「👁 提示词」弹窗里那一行的标签：时间 · 任务 · 字数。 */
+function promptLogLabel(item) {
+    const when = new Date(Number(item?.at) || Date.now());
+    const hh = String(when.getHours()).padStart(2, '0');
+    const mm = String(when.getMinutes()).padStart(2, '0');
+    const ss = String(when.getSeconds()).padStart(2, '0');
+    const task = ORACLE_TASK_LABELS[item?.task] || item?.task || '请求';
+    const chars = String(item?.system ?? '').length + String(item?.user ?? '').length;
+    return `${hh}:${mm}:${ss} · ${task} · ${chars} 字`;
+}
+
+/**
+ * ★ 0.63.0（用户提的）：「👁 提示词」—— 看**最终真正发给设计模型的那两条消息**。
+ *
+ * 面板上的字段模板、诊断页里的「实际注入的引导全文」都不是它：
+ * 这份是 `askOracle()` 交给神谕 `api.run([system, user])` 的原文，字段改写、钉住的要求、
+ * 朱批、世界书、近期对话、当前剧情状态全都在里面 —— 出了问题先看这里，比猜快得多。
+ *
+ * 只读；最近 6 次都留着（新的在上），可以切换着对比。
+ */
+function openPromptLog() {
+    const list = oracleRequests.filter((item) => item.chat === chatKey());
+    if (!list.length) {
+        toast('还没有发出去的请求 —— 先让它生成一次（篇章 / 章 / 间章 / 细分都算）。', 'info');
+        return;
+    }
+    const items = list.slice().reverse();          // 新的在上
+    const body = document.createElement('div');
+    body.className = 'sd-prompt-log';
+    body.innerHTML = `
+        <div class="sd-dialog-row">
+            <label class="sd-dialog-field"><span>看哪一次（新的在上）</span>
+                <select data-field="pick">${items.map((item, i) => `<option value="${i}">${esc(promptLogLabel(item))}</option>`).join('')}</select>
+            </label>
+        </div>
+        <p class="sd-dialog-hint sd-prompt-stat"></p>
+        <details class="sd-fold" open><summary>① 系统提示词（system）</summary><pre class="sd-prompt-text"></pre></details>
+        <details class="sd-fold" open><summary>② 用户消息（user）</summary><pre class="sd-prompt-text"></pre></details>
+        <div class="sd-row"><button type="button" class="sd-btn sd-prompt-copy">复制全文（system + user）</button></div>
+        <p class="sd-dialog-hint">这就是插件**原样交给神谕**的两条消息。神谕那边若还叠了它自己的包装，那一段不在这里。</p>
+    `;
+    const pick = body.querySelector('[data-field="pick"]');
+    const stat = body.querySelector('.sd-prompt-stat');
+    const pres = body.querySelectorAll('.sd-prompt-text');
+    const current = () => items[Math.max(0, Math.min(items.length - 1, Math.round(toNumber(pick?.value, 0))))];
+    const paint = () => {
+        const item = current();
+        if (!item) return;
+        const task = ORACLE_TASK_LABELS[item.task] || item.task || '请求';
+        const sysChars = String(item.system ?? '').length;
+        const userChars = String(item.user ?? '').length;
+        if (stat) stat.textContent = `任务：${task}　·　system ${sysChars} 字　·　user ${userChars} 字　·　合计 ${sysChars + userChars} 字`;
+        if (pres[0]) pres[0].textContent = String(item.system ?? '');
+        if (pres[1]) pres[1].textContent = String(item.user ?? '');
+    };
+    pick?.addEventListener('change', paint);
+    body.querySelector('.sd-prompt-copy')?.addEventListener('click', () => {
+        const item = current();
+        const text = `=== system ===\n${String(item?.system ?? '')}\n\n=== user ===\n${String(item?.user ?? '')}`;
+        const write = navigator.clipboard?.writeText?.(text);
+        if (write?.then) write.then(() => toast('这两条消息已复制。', 'success'), () => toast('复制失败 —— 手动选中文字也可以。', 'warning'));
+        else toast('这个环境不支持直接复制 —— 手动选中文字也可以。', 'info');
+    });
+    paint();
+    void storyDialog({ title: '发给模型的提示词', body, wide: true, actions: [{ label: '关闭', result: null, kind: 'ok' }] });
 }
 
 /** 保存篇章手改。 */
