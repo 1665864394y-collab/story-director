@@ -73,8 +73,10 @@ function fixture(overrides = {}) {
         // ★ 0.52.0：重排剩下的拍时要丢掉那几拍旧的分镜
         'applyChapter',
         // ★ 0.56.0：手动推进 / 退回（细分时按段走）
-        'manualAdvanceBeat', 'manualRewindBeat'];
-    vm.runInContext('let evaluating = false, closingChapterTask = null;\n' + names.map(functionSource).join('\n'), context);
+        'manualAdvanceBeat', 'manualRewindBeat',
+        // ★ 0.62.0：applyEpic 覆盖前会把上一版记进历史
+        'rememberEpicVersion', 'epicVersionOf', 'epicVersionKey'];
+    vm.runInContext('let evaluating = false, closingChapterTask = null; const EPIC_HISTORY_MAX = 12;\n' + names.map(functionSource).join('\n'), context);
     return { context, s, main, epic, calls, notices, cancelled,
         switchChat: () => { scope = 'other'; }, generation: ok => { generated = ok; } };
 }

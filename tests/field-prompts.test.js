@@ -81,7 +81,9 @@ test('the real page renderers show matching worldbook entry names beside fields 
     const f=directorFixture(),host={innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]};
     Object.assign(f.context,{panel:{querySelector:()=>host},mainState:()=>model.mainOf(f.root),currentMode:()=> 'main',
         esc:value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
-        FIELD_PROMPTS,fieldPromptName,FIELD_PROMPT_DEFAULT_NOTE,threadsState:()=>[],interludesState:()=>[],archivedEpicSection:()=>''});
+        FIELD_PROMPTS,fieldPromptName,FIELD_PROMPT_DEFAULT_NOTE,threadsState:()=>[],interludesState:()=>[],archivedEpicSection:()=>'',
+        // ★ 0.62.0：篇章页多了一颗「历史版本」按钮（角标要读历史条数）
+        epicHistoryCount:()=>0,epicHistory:()=>[]});
     vm.runInContext(['fieldPromptHint','fieldPromptDirectory','renderMainTab','renderEpicTab','renderInterludeTab','renderSideTab'].map(name=>functionSource(f.source,name)).join('\n'),f.context);
     f.context.renderMainTab();
     for(const [key,field] of Object.entries(FIELD_PROMPTS).filter(([,field])=>field.task==='chapter'))assert.ok(host.innerHTML.includes(fieldPromptName(key)));

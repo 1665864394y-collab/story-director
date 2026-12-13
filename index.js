@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.61.1';
+const VERSION = '0.62.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -549,6 +549,17 @@ const DEFAULT = {
          * @type {Array<{title: string, chapters: string[], why: string, at: string, atCount: number}>}
          */
         retiredEpics: [],
+        /**
+         * ★ 0.62.0（用户提的）：**篇章的历史版本**——每次被覆盖之前先留一份快照。
+         *
+         * 为什么要有它：重新校准/重定篇章之后常常"还不如上一版"，可那时旧版已经没了，
+         * 用户想「在旧版基础上再改一次」也无从下手。现在每一版都能翻回来，还能"以某一版为基础再校准"。
+         *
+         * 一条 = { id, at, atCount, why, title, 篇章, 章内容, 大高潮, 伏笔, 既成事实, 更新到第几章 }
+         * `why`：evolve（重新校准）/ audit（篇章检查）/ establish（换一部）/ manual（手改保存）/ restore（被恢复覆盖的那一版）
+         * @type {Array<object>}
+         */
+        epicHistory: [],
         /**
          * 废弃篇章（`why: 'replaced'`）在名单里**留几轮**就自动删掉。
          * 默认 5：够下一次「定新的一部」时起防重复作用，又不至于长期占着名额与注入。
@@ -1233,6 +1244,8 @@ async function applyEpic(epic, { live = null, quiet = false, entry = null, keepP
     if (entry !== null && entry !== undefined) fields[EP.chapter] = Math.max(0, Math.round(Number(entry) || 0));
     else if (keepProgress !== null && keepProgress !== undefined) fields[EP.chapter] = Math.max(0, Math.round(Number(keepProgress) || 0));
     else delete fields[EP.chapter];      // 进度由「写完一章就 +1」维护，不要被回复里的旧数字覆盖
+    // ★ 0.62.0：覆盖之前先把**上一版**留进历史（用户想回退 / 想以旧版为基础再改）。
+    rememberEpicVersion(epicOf(rootOf()), { why: mode });
     await patchEpic(fields, { live });
     const s = settings();
     // ★ 0.27.8：**换新的一部时，把上一部留下的那一章从主线那一栏清掉**。
@@ -2753,6 +2766,142 @@ function pruneDiscardedEpics() {
     s.run.retiredEpics = kept;
     console.debug(`[故事导演] 清掉 ${gone} 条过期的废弃篇章记录（只留 ${keep} 轮；归档的不动）。`);
     return true;
+}
+
+/**
+ * ★ 0.62.0（用户提的）：篇章的**历史版本**。
+ *
+ * 用户的场景：「让它重新校准，结果还不如上一版；可上一版已经没了 —— 我想在**第一版**的基础上改。」
+ * 所以每一版在被覆盖之前先留一份快照，之后可以「恢复这一版」，也可以「以这一版为基础再校准」。
+ *
+ * 与 `retiredEpics` 的区别（别混）：那份是"演完/废弃的篇章名单"，用途是**防重复**；
+ * 这份是同一部的**版本历史**，用途是**回退**。两者互不影响。
+ */
+const EPIC_HISTORY_MAX = 12;
+
+/** 一版篇章 → 历史快照（键名沿用存档里的中文，恢复时能原样写回）。 */
+function epicVersionOf(epic, { why = 'manual' } = {}) {
+    return {
+        id: `epicv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        at: new Date().toISOString(),
+        atCount: aiMessageCount(),
+        why,
+        [EP.title]: String(unwrap(epic?.[EP.title]) ?? '').trim(),
+        [EP.line]: String(unwrap(epic?.[EP.line]) ?? '').trim(),
+        [EP.chapters]: epicChapters(epic).slice(0, 24),
+        [EP.climax]: epicClimax(epic),
+        [EP.hooks]: epicHooks(epic).slice(0, 8),
+        [EP.ledger]: String(unwrap(epic?.[EP.ledger]) ?? '').trim(),
+        [EP.chapter]: epicChapter(epic),
+    };
+}
+
+/** 版本内容的指纹（判断"这一版和上一版一样吗"）。 */
+function epicVersionKey(item) {
+    return stableJson([
+        String(item?.[EP.title] ?? ''), String(item?.[EP.line] ?? ''),
+        Array.isArray(item?.[EP.chapters]) ? item[EP.chapters] : [],
+        String(item?.[EP.climax] ?? ''), String(item?.[EP.ledger] ?? ''),
+        Array.isArray(item?.[EP.hooks]) ? item[EP.hooks] : [],
+        Math.round(toNumber(item?.[EP.chapter], 0)),
+    ]);
+}
+
+/**
+ * 把"当前这一版"记进历史。**覆盖之前**调用（applyEpic / 手改保存）。
+ * 与最近一条完全一样就不记 —— 连着点两次校准、结果没变时不该刷屏。
+ */
+function rememberEpicVersion(epic, { why = 'manual' } = {}) {
+    if (!epicStarted(epic)) return false;
+    const snapshot = epicVersionOf(epic, { why });
+    const s = settings();
+    const list = Array.isArray(s.run.epicHistory) ? s.run.epicHistory : [];
+    if (list.length && epicVersionKey(list[list.length - 1]) === epicVersionKey(snapshot)) return false;
+    s.run.epicHistory = [...list, snapshot].slice(-EPIC_HISTORY_MAX);
+    save();
+    return true;
+}
+
+/** 恢复到某一版（当前这版会先记进历史 → 恢复也能反悔）。 */
+async function restoreEpicVersion(id) {
+    const s = settings();
+    const list = Array.isArray(s.run.epicHistory) ? s.run.epicHistory : [];
+    const item = list.find((one) => String(one?.id) === String(id));
+    if (!item) { toast('找不到这一版了（可能已经被挤出历史）。', 'warning'); return false; }
+    rememberEpicVersion(epicOf(rootOf()), { why: 'restore' });
+    const chapters = Array.isArray(item[EP.chapters]) ? item[EP.chapters].slice(0, 24) : [];
+    const written = Math.max(0, Math.min(chapters.length, Math.round(toNumber(item[EP.chapter], 0))));
+    await patchEpic({
+        [EP.title]: String(item[EP.title] ?? ''),
+        [EP.line]: String(item[EP.line] ?? ''),
+        [EP.chapters]: chapters,
+        [EP.climax]: String(item[EP.climax] ?? ''),
+        [EP.hooks]: Array.isArray(item[EP.hooks]) ? item[EP.hooks].slice(0, 8) : [],
+        [EP.ledger]: String(item[EP.ledger] ?? ''),
+        [EP.chapter]: written,
+        [EP.updated]: new Date().toISOString(),
+    });
+    syncMainInjection();
+    render();
+    toast(`已恢复《${item[EP.title] || '未命名'}》那一版（共 ${chapters.length} 章，已写 ${written} 章）。`, 'success');
+    return true;
+}
+
+/** 历史里有几版（篇章页那颗按钮的角标）。 */
+function epicHistoryCount() {
+    const list = settings().run.epicHistory;
+    return Array.isArray(list) ? list.length : 0;
+}
+
+/**
+ * 「篇章历史版本」弹窗：列出每一版（新的在上），每条可「恢复这一版」或「以这一版为基础校准」。
+ *
+ * 「以这一版为基础校准」= 先恢复，再照常打开校准弹窗（要求 + 朱批照写），
+ * 这样它就是在**那一版**上改，而不是在"已经改坏的最新版"上再叠一层。
+ */
+function openEpicHistory() {
+    const s = settings();
+    const list = Array.isArray(s.run.epicHistory) ? s.run.epicHistory : [];
+    if (!list.length) { toast('还没有历史版本 —— 下次重新校准 / 换一部 / 手改保存时会自动留一份。', 'info'); return; }
+    const WHY = { evolve: '重新校准前的版本', audit: '篇章检查前的版本', establish: '换一部之前的版本', manual: '手改保存前的版本', restore: '被恢复覆盖的版本' };
+    const rows = list.slice().reverse().map((item) => {
+        const chapters = Array.isArray(item[EP.chapters]) ? item[EP.chapters] : [];
+        const written = Math.round(toNumber(item[EP.chapter], 0));
+        const when = String(item.at || '').replace('T', ' ').slice(0, 16);
+        const preview = chapters.map((text, i) => {
+            const mark = i + 1 <= written ? '✔' : (i + 1 === written + 1 ? '▶' : '·');
+            return `<li class="sd-epic-item ${i + 1 <= written ? 'is-done' : (i + 1 === written + 1 ? 'is-next' : '')}">`
+                + `<span class="sd-epic-mark">${mark}</span><span class="sd-epic-no">第 ${i + 1} 章</span>`
+                + `<span class="sd-epic-text">${esc(String(text ?? ''))}</span></li>`;
+        }).join('');
+        return `<div class="sd-hist-item">
+            <div class="sd-hist-head">
+                <b>《${esc(String(item[EP.title] ?? '') || '未命名')}》</b>
+                <span class="sd-hist-meta">共 ${chapters.length} 章 · 已写 ${written} 章 · ${esc(WHY[item.why] || '旧版本')} · ${esc(when)}</span>
+            </div>
+            ${chapters.length ? `<ol class="sd-epic-list">${preview}</ol>` : '<p class="sd-hist-meta">（这一版没有章表）</p>'}
+            <div class="sd-row">
+                <button type="button" class="sd-btn" data-restore="${esc(item.id)}">恢复这一版</button>
+                <button type="button" class="sd-btn sd-btn-primary" data-base="${esc(item.id)}">以这一版为基础校准</button>
+            </div>
+        </div>`;
+    }).join('');
+    const body = document.createElement('div');
+    body.className = 'sd-epic-history';
+    body.innerHTML = `<p class="sd-dialog-note">每一次<b>重新校准 / 篇章检查 / 换一部 / 手改保存</b>之前，都会把上一版留在这里（最多 ${EPIC_HISTORY_MAX} 版）。
+        「恢复这一版」只换篇章（章表 + 进度 + 伏笔 + 既成事实），<b>当前这一章不动</b>；
+        「以这一版为基础校准」＝先恢复，再照常写要求与朱批去改它。</p>${rows}`;
+    body.addEventListener('click', (event) => {
+        const restoreId = event.target?.dataset?.restore;
+        const baseId = event.target?.dataset?.base;
+        if (!restoreId && !baseId) return;
+        void (async () => {
+            const ok = await restoreEpicVersion(baseId || restoreId);
+            if (!ok) return;
+            if (baseId) void openEpicDialog({ mode: 'evolve', entry: epicChapter(epicOf(rootOf())) });
+        })();
+    });
+    void storyDialog({ title: `篇章历史版本（${list.length}）`, body, wide: true, actions: [{ label: '关闭', result: null, kind: 'ok' }] });
 }
 
 /**
@@ -7920,6 +8069,7 @@ function renderEpicTab() {
                 <span class="sd-card-title">篇章（一部完整的大故事）</span>
                 <span class="sd-chip">${started ? (done ? `✔ 这一部 ${total} 章已写完` : `已写 ${written} / 共 ${total} 章`) : '还没有篇章'}</span>
                 ${started ? '<button type="button" class="sd-btn sd-epic-overview" title="在一张大窗里看整部（在争什么 / 章表 / 大高潮 / 伏笔 / 既成事实 / 当前这一章）">🔍 看整部</button>' : ''}
+                ${started ? `<button type="button" class="sd-btn sd-epic-history" title="每一版篇章都留着 —— 可以翻回上一版，也可以以某一版为基础再校准">🕘 历史${epicHistoryCount() ? `（${epicHistoryCount()}）` : ''}</button>` : ''}
             </div>
             <label class="sd-field"><span>基调（决定这部大故事是什么型的故事；由你选，不由模型判断）</span><select name="tone">
                 ${toneOptions().map((item) => `<option value="${esc(item.value)}" ${toneOf(s.tone) === item.value ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
@@ -7959,6 +8109,7 @@ function renderEpicTab() {
                 <button type="button" class="sd-btn sd-btn-primary sd-save-epic">保存篇章</button>
                 <button type="button" class="sd-btn sd-evolve-epic">按现在的情况重新校准</button>
                 <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
+                ${epicHistoryCount() ? `<button type="button" class="sd-btn sd-epic-undo" title="回到上一次被覆盖之前的那一版；当前这版会留进历史，随时能再切回来">↩ 回到上一版</button>` : ''}
                 <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
                 <button type="button" class="sd-btn sd-btn-danger sd-clear-plan" title="把这一部与当前这一章整个删掉，等它自然重新生成">清空篇章与主线</button>
             </div>
@@ -7989,6 +8140,12 @@ function renderEpicTab() {
     host.querySelector('.sd-clear-plan')?.addEventListener('click', () => { void confirmClearStoryPlan(); });
     host.querySelector('.sd-export-log')?.addEventListener('click', () => { void exportStoryLog(); });
     host.querySelector('.sd-epic-overview')?.addEventListener('click', () => { openEpicOverview(); });
+    host.querySelector('.sd-epic-history')?.addEventListener('click', () => { openEpicHistory(); });
+    host.querySelector('.sd-epic-undo')?.addEventListener('click', () => {
+        const list = settings().run.epicHistory;
+        const last = Array.isArray(list) ? list[list.length - 1] : null;
+        if (last) void restoreEpicVersion(last.id); else toast('还没有历史版本。', 'info');
+    });
 }
 
 /**
@@ -8071,6 +8228,8 @@ async function saveEpicFromForm() {
     const chapters = splitBeats(host.querySelector('[name="epic-chapters"]')?.value || '');
     const hooks = String(host.querySelector('[name="epic-hooks"]')?.value || '')
         .split(/[；;\n]/).map((text) => text.trim()).filter(Boolean);
+    // ★ 0.62.0：手改保存也留一版历史（改坏了能翻回来）
+    rememberEpicVersion(epicOf(rootOf()), { why: 'manual' });
     await patchEpic({
         [EP.title]: String(host.querySelector('[name="epic-title"]')?.value || '').trim(),
         [EP.line]: String(host.querySelector('[name="epic-line"]')?.value || '').trim(),
