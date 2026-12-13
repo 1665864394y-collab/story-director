@@ -13,7 +13,18 @@
     `focusedStateBlock` / `buildUserPrompt` / `configuredSystemPrompt` / `COMMON_RULES` / `DESIGN_BOTH` /
     `TONE_GUARD` / `remainingBeatBudget` 全部未变；`prompt-fields.js` / `prompt-worldbook.js` 整文件未变；
   - 变的是喂料量（`collectContextBlocks` 的上下文上限）与篇章层的进度钉住（0.61.1，让 ✔/▶ 与「第几章」更准）。
-- 测试：47 个测试文件全绿。## 0.63.1（自用分支）
+- **与上游原仓库（v0.49.4，commit 380d3c5）的对比结论**：章生成的系统提示词**逐字节相同**
+  （`all` 93 行 / `partial` 95 行 / `regen` 97 行，SHA256 一致）。
+  全仓 235 个函数里与上游不同的 55 个**没有一个属于章生成**：`buildChapterSystemPrompt` /
+  `focusedStateBlock` / `COMMON_RULES` / `DESIGN_BOTH` / `TONE_GUARD` / `INTENSITIES` 全等；
+  `prompt-fields.js` / `prompt-worldbook.js` 整文件一致。
+  与上游仅有的两处「差一句」都在别的任务上：`userAskText` / `critiqueText` 多一个 `subdiv` 分支、
+  `buildUserPrompt` 多一行 `<StorySubBeats>` 尾句 —— 走「这一章」时文案与上游完全相同。
+  唯一影响章生成观感的差别是喂料量：上游固定 12000 / 40000 / 24000 字符，我们默认不限
+  （想一致就用设定页那颗「恢复旧版上限」）。
+- 测试：47 个测试文件全绿。
+
+## 0.63.1（自用分支）
 
 - 用户问「是不是动了主线的生成提示词」。核对结果（0.59.2 → 现在，按函数体哈希逐一比对）：
   - **章（主线）的系统提示词一字未改**：`buildChapterSystemPrompt` / `COMMON_RULES` / `DESIGN_BOTH` /
