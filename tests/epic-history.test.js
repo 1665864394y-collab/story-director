@@ -113,3 +113,18 @@ test('the history keeps only the latest twelve versions', () => {
     assert.equal(history.length, 12);
     assert.equal(history[history.length - 1]['章内容'][0], '版本19一');
 });
+
+// ★ 0.63.4：只有在「换新的一部」时才把旧章表当"不许换皮"的参照；
+// 在同一部上校准/带朱批改时，旧版是要改的对象，不该再被列成"不许写成一样"。
+test('old chapter tables only appear when replacing the whole epic', () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 2});
+    f.run("settings().run.retiredEpics=[{title:'更早的一部',chapters:['旧甲','旧乙'],why:'finished'}]");
+    const fresh = f.run("antiRepeatBlock('epic',{replacingEpic:true,epicMode:'establish'})");
+    assert.match(fresh, /上一部篇章/);
+    assert.equal((fresh.match(/上一部篇章/g) || []).length, 1, '只列最近一部，不堆两部落');
+    const evolve = f.run("antiRepeatBlock('epic',{epicMode:'evolve'})");
+    assert.equal(evolve.includes('上一部篇章'), false, '校准同一部时不该把旧章表当"不许换皮"的对象');
+    const audit = f.run("antiRepeatBlock('epic',{epicMode:'audit'})");
+    assert.equal(audit.includes('上一部篇章'), false);
+});

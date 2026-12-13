@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.63.3';
+const VERSION = '0.63.4';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2676,7 +2676,7 @@ function completedChapterGoals(root) {
  *   而防重复块里**只有章名标题、没有内容**，模型根本不知道"这套因果已经写过了"。
  *   现在旧章表以「**要避开**的东西」的身份出现在这里。
  */
-function antiRepeatBlock(task = '', { replacingEpic = false } = {}) {
+function antiRepeatBlock(task = '', { replacingEpic = false, epicMode = '' } = {}) {
     const s = settings();
     const root = rootOf();
     const history = completedMainTitles(root);
@@ -2685,9 +2685,13 @@ function antiRepeatBlock(task = '', { replacingEpic = false } = {}) {
     if (history.length) lines.push(`已经走过的章（不要重演，也不要换个说法再来一遍）：${history.join('、')}`);
     if (titles.length) lines.push(`已经用过的标题（新的标题不要与它们重复或近似）：${titles.join('、')}`);
     if (task === 'epic') {
+        // ★ 0.63.4（用户报的）：只有**真的要换新的一部**时，旧章表才该作为"不许换皮"的参照出现。
+        //   在同一部上「重新校准 / 带朱批改 / 篇章检查」时，旧版是**要改的对象**（已经由现场状态块给出），
+        //   再把它列成"不许写成一样"就是自相矛盾 —— 而且以前还一次列 2 部，看着像没清干净。
+        const fresh = replacingEpic || epicMode === 'establish';
         let retired = Array.isArray(s.run.retiredEpics) ? s.run.retiredEpics : [];
-        // 换篇章时临时带上当前章表；生成成功前不把它写进淘汰 / 归档记录。
-        if (replacingEpic) {
+        if (fresh) {
+            // 换篇章时临时带上当前章表；生成成功前不把它写进淘汰 / 归档记录。
             const outgoing = epicOf(root);
             const title = String(unwrap(outgoing[EP.title]) ?? '').trim();
             const chapters = epicChapters(outgoing).slice(0, 24);
@@ -2696,14 +2700,15 @@ function antiRepeatBlock(task = '', { replacingEpic = false } = {}) {
                     || JSON.stringify(old?.chapters) !== JSON.stringify(chapters));
                 retired = [...retired, { title, chapters }];
             }
-        }
-        for (const old of retired.slice(-2)) {
-            const chapters = Array.isArray(old?.chapters) ? old.chapters : [];
-            if (!chapters.length) continue;
-            lines.push(`=== 上一部篇章《${String(old?.title ?? '').trim() || '（未命名）'}》已经讲过的（**新的一部不许是它的换皮**）===`);
-            chapters.forEach((text, i) => lines.push(`　第 ${i + 1} 章：${text}`));
-            lines.push('新的一部**必须换一套因果**：起因不同、推动的人不同、代价不同、落点不同；');
-            lines.push('连「推进形状」也不能一样（例：如果上一部是「有人接连施压 → 把他逼到绝境 → 用把柄摊牌 → 妥协、失去栖身之所」，这一部就不许再来一遍）。');
+            // 只列**最近一部**：够防换皮，也不会把半年前的旧账一起摆出来
+            for (const old of retired.slice(-1)) {
+                const chapters = Array.isArray(old?.chapters) ? old.chapters : [];
+                if (!chapters.length) continue;
+                lines.push(`=== 上一部篇章《${String(old?.title ?? '').trim() || '（未命名）'}》已经讲过的（**新的一部不许是它的换皮**）===`);
+                chapters.forEach((text, i) => lines.push(`　第 ${i + 1} 章：${text}`));
+                lines.push('新的一部**必须换一套因果**：起因不同、推动的人不同、代价不同、落点不同；');
+                lines.push('连「推进形状」也不能一样（例：如果上一部是「有人接连施压 → 把他逼到绝境 → 用把柄摊牌 → 妥协、失去栖身之所」，这一部就不许再来一遍）。');
+            }
         }
     }
     return lines.length ? `=== 防重复 ===\n${lines.join('\n')}` : '';
@@ -2911,8 +2916,22 @@ function openEpicHistory() {
     body.className = 'sd-epic-history';
     body.innerHTML = `<p class="sd-dialog-note">每一次<b>重新校准 / 篇章检查 / 换一部 / 手改保存</b>之前，都会把上一版留在这里（最多 ${EPIC_HISTORY_MAX} 版）。
         「恢复这一版」只换篇章（章表 + 进度 + 伏笔 + 既成事实），<b>当前这一章不动</b>；
-        「以这一版为基础校准」＝先恢复，再照常写要求与朱批去改它。</p>${rows}`;
+        「以这一版为基础校准」＝先恢复，再照常写要求与朱批去改它。</p>
+        <div class="sd-row"><button type="button" class="sd-btn sd-btn-danger sd-hist-clear" data-clear="1">清空历史（只清这些旧版，不动当前篇章）</button></div>
+        ${rows}`;
     body.addEventListener('click', (event) => {
+        if (event.target?.dataset?.clear) {
+            const ok = typeof window.confirm === 'function'
+                ? window.confirm(`清空这 ${list.length} 个旧版本？当前篇章不受影响，但清掉之后就翻不回去了。`)
+                : true;
+            if (!ok) return;
+            settings().run.epicHistory = [];
+            save();
+            toast('篇章历史已清空（当前篇章没动）。', 'success');
+            try { body.closest('dialog')?.close(); } catch { /* 关不掉就算了 */ }
+            render();
+            return;
+        }
         const restoreId = event.target?.dataset?.restore;
         const baseId = event.target?.dataset?.base;
         if (!restoreId && !baseId) return;
