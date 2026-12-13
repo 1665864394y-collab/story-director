@@ -1,6 +1,19 @@
 # 更新记录
 
-## 0.63.1（自用分支）
+## 0.63.2（自用分支）
+
+- **主线（章）提示词「到底改没改」有了可复现的核对工具**（用户追问「不是篇章，是根据篇章生成主线的那个」）：
+  - `tools/dump-chapter-prompt.mjs`：把「章」生成时真正会发出去的系统提示词打出来（含篇章那一段），
+    支持 `all`（新建下一章）/ `partial`（只重排剩下的拍）/ `regen`（带打回原因重生成）三种口径，
+    也能传任意一版 `index.js` 的路径来跑。
+  - `tools/diff-functions.mjs`：按函数体哈希比对两版代码，列出到底哪些函数变过。
+- 核对结论（0.59.2 → 现在）：
+  - **三种口径的系统提示词逐字节一致**：`all` 8107B、`partial` 8393B、`regen` 8435B，SHA256 完全相同；
+  - 全仓 235 个函数里变过的 26 个**没有一个属于章生成**：`buildChapterSystemPrompt` / `generateChapter` /
+    `focusedStateBlock` / `buildUserPrompt` / `configuredSystemPrompt` / `COMMON_RULES` / `DESIGN_BOTH` /
+    `TONE_GUARD` / `remainingBeatBudget` 全部未变；`prompt-fields.js` / `prompt-worldbook.js` 整文件未变；
+  - 变的是喂料量（`collectContextBlocks` 的上下文上限）与篇章层的进度钉住（0.61.1，让 ✔/▶ 与「第几章」更准）。
+- 测试：47 个测试文件全绿。## 0.63.1（自用分支）
 
 - 用户问「是不是动了主线的生成提示词」。核对结果（0.59.2 → 现在，按函数体哈希逐一比对）：
   - **章（主线）的系统提示词一字未改**：`buildChapterSystemPrompt` / `COMMON_RULES` / `DESIGN_BOTH` /
