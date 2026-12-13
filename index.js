@@ -67,7 +67,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.63.0';
+const VERSION = '0.63.1';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -6865,6 +6865,7 @@ function renderSetTab() {
             </div>
             <p class="sd-note">这三栏只管“太长要不要砍”，<b>填 0 或留空就是一点都不砍</b>——模型窗口够大就留着不用管；
             砍的时候对话是<b>砍最早的楼层</b>（最近的几楼永远完整），世界书是保留首尾、挖中间。</p>
+            <div class="sd-row"><button type="button" class="sd-btn sd-restore-legacy-caps" title="把这三栏填回 0.60.2 及以前的那套：对话 12000 / 世界书 40000 / 自家书 24000 —— 觉得现在塞进去的东西太多、模型开始啰嗦时用这个">恢复旧版上限（12000 / 40000 / 24000）</button></div>
             <label class="sd-switch"><input name="auto-epic" type="checkbox"> <b>自动定篇章</b>（先有一部完整的大故事，再开第一章）</label>
             <label class="sd-switch"><input name="audit-epic" type="checkbox"> <b>每章演完后检查一次篇章</b>（趁间章做，只判断、默认不改；一部一次/章）</label>
             <label class="sd-field"><span>一个篇章写几章（1~12；写满这一部就收尾、换新的一部）</span><input name="chapters-per-epic" type="number" min="1" max="12" step="1" value="${esc(String(chaptersPerEpic()))}"></label>
@@ -6968,6 +6969,16 @@ function renderSetTab() {
     bind('transcript-limit', 'transcriptLimit', 'value');
     bind('worldinfo-limit', 'worldInfoLimit', 'value');
     bind('ownbook-limit', 'ownBookLimit', 'value');
+    // ★ 0.63.1：一键回到 0.60.2 及以前那套上下文上限（他觉得"塞太多、模型变啰嗦"时用）
+    host.querySelector('.sd-restore-legacy-caps')?.addEventListener('click', () => {
+        const box = settings();
+        box.transcriptLimit = 12000;
+        box.worldInfoLimit = 40000;
+        box.ownBookLimit = 24000;
+        save();
+        render();
+        toast('已恢复旧版上限：对话 12000 / 世界书 40000 / 自家书 24000 字符。', 'success');
+    });
     bind('auto-install-book', 'autoInstallBook');
     bind('auto-update-book', 'autoUpdateBook');
     bind('auto-mount-book', 'autoMountBook');
