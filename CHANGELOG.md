@@ -1,5 +1,31 @@
 # 更新记录
 
+## 0.64.0（自用分支）
+
+- 按用户《故事导演-DSH替换修改指南》重做「生成篇章（epic）」层（只动 epic，`<StoryEpic>` 标签/解析契约/主线间章支线不动）：
+  - `buildEpicSystemPrompt` 按优化版重写：四级规则优先级（含世界书跑团机制边界）、
+    `establish` 的「一、无缝承接前文」「二、动态起跑线与自然递进」、`evolve` 同挂第二节、
+    「三、两条核心原则与铁律」「四、节奏质感、事人双轨与篇章结构（含习惯破例）」；
+    epic 内不再重复拼 `COMMON_RULES` / `TONE_GUARD`；尾部重复的两段警告删除；章数用 `${perEpic}`。
+  - `establish` 前史引导语按指南更新（接得上后果与人物 / 顺势接续 / 先对齐近期对话最后一幕再排满）。
+  - 未演废稿（`written === 0` 且未归档）不再把 hooks 当「还没兑现的伏笔」注入
+    （`focusedStateBlock` 的 replacingEpic 分支分未演废稿 / 接续前史两条），
+    `antiRepeatBlock` 标成「上一版作废草稿（仅作避坑参考）」，已演旧篇章的「换一套因果」改成
+    「换一个核心命题与推进方式…前文人物与因果自然沿用」。
+  - `rememberRetiredEpic`：`replaced` 且 written 0 的记录补 `unplayedDraft: true`。
+  - `collectContextBlocks`：epic 的世界书标题加「跑团机制不要套用到大纲结构」，近期对话标题加
+    「最高优先级的现实起点…第 1 章必须直接接在这里之后」。
+  - `buildUserPrompt`：epic 的钉住要求带提示语；`ask === pinned` 时不再重复注入；epic 尾注改成
+    「请先对齐近期对话最后一幕的现实处境与关系真实阶段…」。
+  - `COMMON_RULES`「不许无中生有」补「严禁为了凑剧情凭空给既有角色编造不存在的旧伤、暗疾或血仇」；
+    `DESIGN_BOTH` 更新「与其它模块的关系」一句。
+- `prompt-fields.js` 的 6 个 `epic_*` 默认写法按指南替换；`worldbook/story-director.json` 对应 6 条
+  content 同步（逐字一致）、重算 `sdPromptDefaultHash`，`srVersion` 升到 0.64.0。
+- `tests/epic-history.test.js` 新增两条防回归用例：未演废稿不污染伏笔/不算已讲过、
+  钉住要求与本次要求相同时只出现一次。
+- 三模式提示词已导出核对：`establish` / `evolve` / `audit` 的 `【各字段的生成写法】`、`【固定返回格式】`
+  都在，audit 仍带区块外 `检查:` 行与「默认不动」约束；47 个测试文件全绿。
+
 ## 0.63.7（自用分支）
 
 - 澄清「👁 提示词」里那句误导的话（用户问：神谕那边还有自己的提示词吗？）。

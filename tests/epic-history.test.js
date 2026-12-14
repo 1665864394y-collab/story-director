@@ -128,3 +128,25 @@ test('old chapter tables only appear when replacing the whole epic', () => {
     const audit = f.run("antiRepeatBlock('epic',{epicMode:'audit'})");
     assert.equal(audit.includes('上一部篇章'), false);
 });
+// ★ 0.64.0（按替换指南）：用例 A —— 未演废稿不污染伏笔与"已经讲过的"
+test('an unplayed draft does not pollute hooks or the already-told list', () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 0});
+    f.run("settings().story.史诗['伏笔']=['废稿伏笔甲','废稿伏笔乙']");
+    const focused = f.run("focusedStateBlock('epic',{replacingEpic:true})");
+    assert.match(focused, /尚未在正文中演过/);
+    assert.equal(focused.includes('还没兑现的伏笔'), false, '未演废稿的 hooks 不该注入');
+    const anti = f.run("antiRepeatBlock('epic',{replacingEpic:true,epicMode:'establish'})");
+    assert.match(anti, /上一版作废草稿/);
+    assert.equal(anti.includes('=== 上一部篇章'), false, '废稿不该被当成已经讲过的');
+});
+
+// ★ 0.64.0（按替换指南）：用例 B —— 钉住的要求与本次要求相同时只注入一遍
+test('a pinned request equal to the extra request appears only once', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 2});
+    f.run("pinnedAskText = () => '发展感情线'");
+    const user = await f.run("buildUserPrompt('epic', '发展感情线', {replacingEpic:false, epicMode:'evolve'})");
+    const hits = (String(user).match(/发展感情线/g) || []).length;
+    assert.equal(hits, 1, '同样的要求不该发两遍');
+});
