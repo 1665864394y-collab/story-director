@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.63.6';
+const VERSION = '0.63.7';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -8341,7 +8341,7 @@ function openPromptLog() {
         <details class="sd-fold" open><summary>① 系统提示词（system）</summary><pre class="sd-prompt-text"></pre></details>
         <details class="sd-fold" open><summary>② 用户消息（user）</summary><pre class="sd-prompt-text"></pre></details>
         <div class="sd-row"><button type="button" class="sd-btn sd-prompt-copy">复制全文（system + user）</button></div>
-        <p class="sd-dialog-hint">这就是插件**原样交给神谕**的两条消息。神谕那边若还叠了它自己的包装，那一段不在这里。</p>
+        <p class="sd-dialog-hint">这两条就是最终交给模型的消息：神谕的 <code>run()</code> 是裸调用 —— 它<b>不会</b>再套自己内置模式的系统提示词、人格、预设或世界书。传输层只做必要净化：合并相邻同角色消息、替换非法字符（装了柚月记忆时可能给内容插零宽空格）。</p>
     `;
     const pick = body.querySelector('[data-field="pick"]');
     const stat = body.querySelector('.sd-prompt-stat');

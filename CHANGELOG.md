@@ -1,5 +1,18 @@
 # 更新记录
 
+## 0.63.7（自用分支）
+
+- 澄清「👁 提示词」里那句误导的话（用户问：神谕那边还有自己的提示词吗？）。
+  查了故事神谕源码（github.com/namelessone88/story-oracle，main 的 `index.js`）：
+  `window.StoryOracleAPI.run(messages, opts)` → `soCallModel()` → `callDirect()`（body 里 `messages` 原样）
+  或 `callProfile()`（`ConnectionManagerRequestService.sendRequest(profileId, messages, …)` 原样）。
+  **神谕不会再套它自己内置模式的系统提示词 / 人格 / 预设 / 世界书**——那套只用于神谕窗口里的普通聊天/诊断/参谋等模式。
+  我们的调用是裸调用：它给什么 messages 就发什么。
+  传输层只做三件小净化：合并相邻同角色消息（Gemini 加固）、把非法控制符/落单代理项换成 U+FFFD、
+  装了柚月记忆时给首部加零宽空格当兼容垫。
+- 弹窗底部那句改成：「这两条就是最终交给模型的消息：神谕的 run() 是裸调用 —— 它不会再套自己内置模式的系统提示词、
+  人格、预设或世界书。传输层只做必要净化：合并相邻同角色消息、替换非法字符（装了柚月记忆时可能给内容插零宽空格）。」
+- 测试：47 个测试文件全绿。
 ## 0.63.6（自用分支）
 
 - **撤回 0.63.5 的篇章提示词改动**（没先问就改了，用户不满）：`buildEpicSystemPrompt` 与
