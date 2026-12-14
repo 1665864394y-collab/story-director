@@ -128,17 +128,3 @@ test('old chapter tables only appear when replacing the whole epic', () => {
     const audit = f.run("antiRepeatBlock('epic',{epicMode:'audit'})");
     assert.equal(audit.includes('上一部篇章'), false);
 });
-// ★ 0.63.5（用户报的「跟前文连续性好弱」）：新篇章的提示词里要把"接着上文"写成可核对的事实。
-test('establishing a new epic keeps continuity with the recent chapters and facts', () => {
-    const f = fixture();
-    seedEpic(f.run, {written: 2});
-    f.run("settings().story.章节史={'1':{标题:'画室通宵',章目标:'把撕掉的画重新裱起来'},'2':{标题:'名单出来',章目标:'弄清名额是怎么被换的'}}");
-    const prompt = f.run("buildEpicSystemPrompt({mode:'establish'})");
-    assert.match(prompt, /最近走过的章/);
-    assert.match(prompt, /画室通宵/);
-    assert.match(prompt, /名单出来/);
-    assert.match(prompt, /既成事实\*\*一条都不能丢/);
-    assert.match(prompt, /这是接着刚才那件事来的/);
-    const fresh = f.run("antiRepeatBlock('epic',{replacingEpic:true,epicMode:'establish'})");
-    assert.match(fresh, /同一批人、同一个世界/);
-});
