@@ -141,12 +141,24 @@ test('an unplayed draft does not pollute hooks or the already-told list', () => 
     assert.equal(anti.includes('=== 上一部篇章'), false, '废稿不该被当成已经讲过的');
 });
 
-// ★ 0.64.0（按替换指南）：用例 B —— 钉住的要求与本次要求相同时只注入一遍
-test('a pinned request equal to the extra request appears only once', async () => {
+// ★ 0.65.0（按替换指南 v2）：用例 B —— 弹窗包装过的钉住要求与本次要求相同时只注入一遍
+test('a wrapped pinned request equal to the extra request appears only once', async () => {
     const f = fixture();
     seedEpic(f.run, {written: 2});
-    f.run("pinnedAskText = () => '发展感情线'");
-    const user = await f.run("buildUserPrompt('epic', '发展感情线', {replacingEpic:false, epicMode:'evolve'})");
-    const hits = (String(user).match(/发展感情线/g) || []).length;
-    assert.equal(hits, 1, '同样的要求不该发两遍');
+    f.run("settings().run.epicPin='进一步发展感情线'");
+    const wrapped = model.userAskText('进一步发展感情线', 'epic');
+    const user = await f.run(`buildUserPrompt('epic', ${JSON.stringify(wrapped)}, {replacingEpic:false, epicMode:'evolve'})`);
+    const hits = (String(user).match(/进一步发展感情线/g) || []).length;
+    assert.equal(hits, 1, '带 userAskText 前缀的同样要求不该发两遍；实际出现 ' + hits + ' 次');
+});
+
+// ★ 0.65.0（按替换指南 v2）：未演废稿里的既成事实不能硬拔高关系阶段
+test('an unplayed draft ledger is labelled as reference, not as settled fact', () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 0});
+    f.run("settings().story.史诗['既成事实']='两人已进入向松动卸防、纳入私界过渡的关键阶段'");
+    const focused = f.run("focusedStateBlock('epic',{replacingEpic:true})");
+    assert.match(focused, /参考前序事实/, '未演废稿的事实要标为参考');
+    assert.equal(focused.includes('既成事实：'), false, '未演废稿不该用硬断言的 既成事实 标签');
+    assert.match(focused, /以「近期对话」和用户说明的真实阶段为准/);
 });
