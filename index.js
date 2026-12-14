@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.63.4';
+const VERSION = '0.63.5';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2706,8 +2706,9 @@ function antiRepeatBlock(task = '', { replacingEpic = false, epicMode = '' } = {
                 if (!chapters.length) continue;
                 lines.push(`=== 上一部篇章《${String(old?.title ?? '').trim() || '（未命名）'}》已经讲过的（**新的一部不许是它的换皮**）===`);
                 chapters.forEach((text, i) => lines.push(`　第 ${i + 1} 章：${text}`));
-                lines.push('新的一部**必须换一套因果**：起因不同、推动的人不同、代价不同、落点不同；');
+                lines.push('新的一部**换一套因果**：别照搬上一部的起因、推动方式与落点（换几个名字不算区别）；');
                 lines.push('连「推进形状」也不能一样（例：如果上一部是「有人接连施压 → 把他逼到绝境 → 用把柄摊牌 → 妥协、失去栖身之所」，这一部就不许再来一遍）。');
+                lines.push('但它仍是**同一批人、同一个世界**里接着走出来的新故事：既成事实一条都不改，人物关系接着上文，不从零开始。');
             }
         }
     }
@@ -3435,6 +3436,14 @@ function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', c
         if (last) lines.push(`当前正在演的章：「${last}」——这一部新篇章可以从它之后开始，也可以把它当成开场。`);
         if (chapter > 0) lines.push(`这部篇章从**接下来那一章**开始排：**这一次就把 ${perEpic} 章一次排满**（不是只排下一章），第 1 条是马上要发生的事。`);
         lines.push(`请从**现在的处境**出发：读最近对话，看他是谁、他身边有谁、他手里有什么、什么东西正在逼近他。然后排满 ${perEpic} 章。`);
+        // ★ 0.63.5（用户报的「每次生成跟前文连续性都好弱」）：把"接着上文"从一句抽象话变成可核对的事实。
+        //   最近几章实际走过的标题与目标已经在章节史里，直接摆出来；再写死一条：既成事实一条都不丢。
+        const recent = completedChapterGoals(root).slice(-3);
+        if (recent.length) {
+            lines.push(`最近走过的章（新的一部是这些事的**后果**，不是另一个故事的又一段）：${recent.join(' → ')}`);
+        }
+        lines.push('上一部收尾时的局面要原样接住：上一部的**既成事实**一条都不能丢，人物现在在哪儿、跟谁是什么关系、欠了什么、手里有什么，都要从那里往下走；新的一部里出现的东西，要么是上文已有的，要么明说它是新出现的。');
+        lines.push('新的一部开场的第一章要让人一眼看出「这是接着刚才那件事来的」—— 同一个地方/同一批人/同一笔没结的账之一起码占两样。');
     } else {
         // `audit`（章末检查）与 `evolve`（重新校准）共用这段事实交代 —— 两者都要看「实际走过的路」。
         lines.push(mode === 'audit'
