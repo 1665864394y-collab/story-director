@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.67.0（自用分支）
+
+- 「只重排剩下的拍」也支持提要求与朱批：点击后先打开弹窗（要求可钉住 / 朱批只这一次），再按填写内容局部重排剩余拍；已演过的拍仍不动。
+  - 新增 `openRemainingReplanDialog()`；`regenerateRemainingBeats({ ask, critique })` 接收弹窗填写的要求与朱批，并在 userText 里带上本次要求（与已钉住要求相同则不重复）。
+  - 「主线」页的「只重排剩下的拍」按钮改为打开该弹窗；一章尚未开拍时改走「设计下一章」弹窗。
 ## 0.66.0（自用分支）
 
 - 按《故事导演-节拍提示词DSH替换修改指南》更新「章节 / 拍（chapter）」层（只动 chapter，`<StoryChapters>` 标签/顶层字段/解析契约与 epic/subdiv/thread/interlude 不动）：

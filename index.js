@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.66.0';
+const VERSION = '0.67.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -6878,7 +6878,7 @@ function renderMainTab() {
 
     host.querySelector('.sd-save-main')?.addEventListener('click', () => { void saveMainFromForm(); });
     host.querySelector('.sd-generate-chapter')?.addEventListener('click', () => { void openChapterDialog({ regenerate: true }); });
-    host.querySelector('.sd-regen-rest')?.addEventListener('click', () => { void regenerateRemainingBeats(); });
+    host.querySelector('.sd-regen-rest')?.addEventListener('click', () => { void openRemainingReplanDialog(); });
     // ★ 0.52.0：细分入口也放到主线页（跟「当前」页同一个弹窗、同一份数据）
     host.querySelector('.sd-subdiv-beat')?.addEventListener('click', () => { void openSubdivDialog({ regenerate: false }); });
     host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
@@ -7545,8 +7545,66 @@ async function finishChapter() {
     if (advance) await evaluateDirector();
 }
 
+/**
+ * 「只重排剩下的拍」弹窗：已演过的拍不动，只重写剩下的。
+ * 跟「重新生成本章」同款的要求（可钉住）+ 朱批（只这一次）。
+ */
+async function openRemainingReplanDialog() {
+    const s = settings();
+    syncChapterPin();
+    const main = mainState();
+    const beats = beatsOf(main);
+    const beat = currentBeat(main);
+    if (!beats.length) { void openChapterDialog({ regenerate: false }); return; }
+    if (beat > beats.length) {
+        toast('这一章的拍已经全部演过了——点「设计下一章」，或先用「重新生成本章」整章重写。', 'info');
+        return;
+    }
+    const played = Math.max(0, beat - 1);
+    const pinnedChapter = String(s.run.chapterPin || '').trim();
+    const body = document.createElement('div');
+    body.className = 'sd-chapter-form';
+    body.innerHTML = `
+        <p class="sd-dialog-note">
+            <b>只重排剩下的拍</b>：已经演过的前 ${played} 拍不动，只重写第 ${played + 1}~${beats.length} 拍。这里写的只影响这次重排。
+        </p>
+        ${pinnedChapter ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上）：<br>${esc(pinnedChapter)}</p>` : ''}
+        <label class="sd-dialog-field">
+            <span>你对重排剩下的拍的要求 / 倾向<b>（留空 = 让它自己按当前处境判断）</b></span>
+            <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 剩下的拍少写打斗，多写试探和人情&#10;· 后半段别一上来就摊牌，慢慢来">${esc(pinnedChapter)}</textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>朱批 —— 原计划的剩余拍<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
+            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 剩的拍太快，第 3 拍就摊牌了&#10;· 地点接不上刚才的现场&#10;· 全是打斗，我要的是人情和试探"></textarea>
+        </label>
+        <p class="sd-dialog-hint">${pinHint('包括只重排剩下的拍、审查打回重排')}换章后自动失效。<br>${CRITIQUE_HINT}</p>
+    `;
+    const picked = await storyDialog({
+        title: '只重排剩下的拍',
+        body,
+        actions: [
+            { label: '取消', result: null, kind: 'cancel' },
+            { label: '留空，让它自己判断', result: { go: true, ask: '' } },
+            ...(pinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
+            { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
+        ],
+    });
+    if (!picked) return;
+    if (picked.clear) { clearPin('chapter'); toast('已清掉钉住的章节要求。', 'info'); render(); return; }
+    if (!picked.go) return;
+    const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const critique = String(picked.fields?.critique || '').trim();
+    if (picked.pin) {
+        if (ask) { pinAsk({ task: 'chapter', ask }); toast('已记住这一章的要求 —— 以后重生成都会带上它。', 'success'); }
+        else { clearPin('chapter'); }
+    }
+    await regenerateRemainingBeats({ ask, critique });
+    return;
+}
+
 /** 只重排剩下的拍（已演过的不动）。 */
-async function regenerateRemainingBeats() {
+async function regenerateRemainingBeats({ ask = '', critique = '' } = {}) {
     const main = mainState();
     const beats = beatsOf(main);
     const beat = currentBeat(main);
@@ -7557,14 +7615,17 @@ async function regenerateRemainingBeats() {
     }
     const played = Math.max(0, beat - 1);
     const tail = beats.slice(played);
+    const pinned = String(settings().run.chapterPin || '').trim();
+    const askText = ask && ask !== pinned ? `用户对这次局部重排的要求（优先满足）：\n${ask}` : '';
     const userText = [
+        askText,
         '这是一次**局部重排**，只重写剩下的拍：',
         `已经演过的 ${played} 拍（不要重演、不要推翻它们造成的既成事实）：${beats.slice(0, played).map((text, index) => `${index + 1}. ${text}`).join('；') || '（无）'}`,
         `需要重排的剩余内容（原计划）：${tail.map((text, index) => `${played + index + 1}. ${text}`).join('；') || '（无）'}`,
         `请按现在的处境重新设计，并且**只给剩余的拍**（1~${Math.max(1, tail.length)} 拍，不要超过 ${Math.max(1, tail.length)} 拍，也不用硬拆凑满）。`,
         '章标题 / 分卷 / 范围 / 章目标 可以照原样给回，也可以按新的处境微调——但这一章的定位不要变。',
-    ].join('\n');
-    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played });
+    ].filter(Boolean).join('\n');
+    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter') });
 }
 
 async function clearStory() {
