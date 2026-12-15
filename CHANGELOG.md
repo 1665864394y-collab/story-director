@@ -1,5 +1,18 @@
 # 更新记录
 
+## 0.66.0（自用分支）
+
+- 按《故事导演-节拍提示词DSH替换修改指南》更新「章节 / 拍（chapter）」层（只动 chapter，`<StoryChapters>` 标签/顶层字段/解析契约与 epic/subdiv/thread/interlude 不动）：
+  - 修 partial 误判：`generateChapter` 只在 keep>0 时传 remaining；`buildChapterSystemPrompt` 的 partial 改为 keep>0 && remaining>0；`configuredSystemPrompt` 的 beatBudget 同步加 keep>0 条件。
+  - `COMMON_RULES` 的「不许无中生有」补一条说明：用既有世界观规则/地点/器物/既定角色补日常起居、调息、整备、途中风声属合理写实填充。
+  - `focusedStateBlock`：上一章全部演完（currentBeat > beats.length）时标为「刚演完的上一章」；整章推倒重设时标为「推倒重设：仅作废旧参考」。
+  - `collectContextBlocks`：chapter 的世界书标题补「背景事实、世界规则、日常习俗与人设约束…跑团机制不要套用到节拍结构」，近期对话标题补最后一幕锚定提示。
+  - `antiRepeatBlock` 历史章提示改为「已演完的历史，新章须接续其后果往下走」。
+  - `buildChapterSystemPrompt` 按三份优化版重写：开头任务/规则优先级、无缝承接前一楼（整章）与无缝承接现场（局部重排）、拍数弹性与有机丰满、自检补「第 1 拍是否能紧接最后一楼最后一秒」与「补过渡拍」、重设提示词去负向回声、要求与 <StoryChapters> 格式（剩余 ${budget} 拍以内 / 上限预算宁实勿凑）。
+  - `buildUserPrompt` 的 chapter 尾注按是否局部重排区分；「只重排剩下的拍」按钮的 userText 改为 1~N 拍弹性上限措辞。
+  - `prompt-fields.js` 的 chapter_beats / chapter_anchors 与世界书两条同步（含 sdPromptDefaultHash）。
+  - 新增 `tests/chapter-continuity.test.js` 4 条回归；`tools/dump-chapter-full.mjs` 夹具与 taskOpts 对齐新逻辑。
+
 ## 0.65.0（自用分支）
 
 - 按《故事导演-DSH替换修改指南》v2 增补「生成篇章（epic）」层（只动 epic，`<StoryEpic>` 标签/解析契约/主线间章支线不动）：

@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.65.0';
+const VERSION = '0.66.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2351,7 +2351,7 @@ function cleanupStatusEchoInChat({ notify = true } = {}) {
  *   · `chapter`：只给**当前这一章**（含聚焦到哪一拍、这一章要埋的伏笔）+ 章节史压缩成「章名（目标）」一行；
  *   · 其它（篇章 / 支线 / 插曲 / 间章）：保持原来的口袋，但同样把章节史压成一行。
  */
-function focusedStateBlock(task, { replacingEpic = false } = {}) {
+function focusedStateBlock(task, { replacingEpic = false, regenerate = false, keep = 0 } = {}) {
     const s = settings();
     const root = rootOf();
     const lines = [];
@@ -2424,7 +2424,14 @@ function focusedStateBlock(task, { replacingEpic = false } = {}) {
     const beats = beatsOf(main);
     const title = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
     if (title || beats.length) {
-        lines.push('【当前这一章】（只为它设计，不要动别的章）');
+        const current = currentBeat(main);
+        const prevFinished = isChapter && beats.length > 0 && current > beats.length;
+        const redo = isChapter && !prevFinished && regenerate && !(keep > 0);
+        lines.push(prevFinished
+            ? '【刚演完的上一章】（已全部演完，不要重演；新的一章必须直接接在它末尾留下的现场之后）'
+            : (redo
+                ? '【当前这一章】（推倒重设：仅作废旧参考，不可沿用站不住的开场）'
+                : '【当前这一章】（只为它设计，不要动别的章）'));
         if (title) lines.push(`章名：${title}`);
         const arc = String(unwrap(main[MAIN_ARC]) ?? '').trim();
         const scope = String(unwrap(main[MAIN_SCOPE]) ?? '').trim();
@@ -2433,9 +2440,15 @@ function focusedStateBlock(task, { replacingEpic = false } = {}) {
         if (scope) lines.push(`范围：${scope}`);
         if (goal) lines.push(`章目标：${goal}`);
         if (beats.length) {
-            const current = currentBeat(main);
-            lines.push(`拍（▶ = 正在演）：${beats.map((b, i) => `${i + 1 === current ? '▶' : '·'}${b}`).join('　')}`);
-            lines.push(`已经演到第 ${current} 拍（**前面的不要再重演**）。`);
+            if (prevFinished) {
+                lines.push(`拍（已全部演完）：${beats.map((b) => `·${b}`).join('　')}`);
+                lines.push('（上一章已经演完；请先对照「近期对话」最后一幕的现场，承接它留下的时空与余波开启新章。）');
+            } else if (redo) {
+                lines.push(`拍（已作废旧版，仅避坑参考）：${beats.map((b) => `·${b}`).join('　')}`);
+            } else {
+                lines.push(`拍（▶ = 正在演）：${beats.map((b, i) => `${i + 1 === current ? '▶' : '·'}${b}`).join('　')}`);
+                lines.push(`已经演到第 ${current} 拍（**前面的不要再重演**）。`);
+            }
         }
         lines.push('');
     }
@@ -2515,7 +2528,9 @@ async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
                     const body = cleaned.text.trim() ? cleaned.text : text;
                     const wiNote = task === 'epic'
                         ? '；作为背景事实、人设性格与关系阶梯约束，其中面向单轮正文/战斗骰子/强制绝境的跑团机制不要套用到大纲结构'
-                        : '；只含当前真正激活的条目';
+                        : task === 'chapter'
+                            ? '；作为背景事实、世界规则、日常习俗与人设约束，其中面向单轮正文/战斗骰子/强制绝境的跑团机制不要套用到节拍结构；只含当前真正激活的条目'
+                            : '；只含当前真正激活的条目';
                     blocks.push(`=== 世界书 / 设定（${ORACLE_WORLDINFO_MODES[mode].label}${wiNote}）===\n${capped(body, s.worldInfoLimit, 'head')}`);
                 }
                 else oracleCaps.worldInfo = false;
@@ -2541,7 +2556,9 @@ async function collectContextBlocks(task = 'chapter', taskOpts = {}) {
                 // ★ 0.60.4：上限填 0 / 留空 = **一点都不砍**（窗口够大的人不用管它）。
                 const transcriptTitle = task === 'epic'
                     ? '=== 近期对话（最高优先级的现实起点：请重点锚定最后一幕的时空、在场人物、未完约定、余波线头与当前关系真实阶段，新篇章第 1 章必须直接接在这里之后）==='
-                    : '=== 近期对话 ===';
+                    : task === 'chapter'
+                        ? '=== 近期对话（最高优先级的现实起点：请先锚定最后一幕的时间、地点、在场人物、未完约定与余波，新拍第 1 拍必须紧接在这里之后）==='
+                        : '=== 近期对话 ===';
                 if (transcript) blocks.push(`${transcriptTitle}\n${capped(transcript, s.transcriptLimit, 'tail')}`);
             }
         } catch (error) {
@@ -2693,7 +2710,7 @@ function antiRepeatBlock(task = '', { replacingEpic = false, epicMode = '' } = {
     const history = completedMainTitles(root);
     const titles = takenTitles(root);
     const lines = [];
-    if (history.length) lines.push(`已经走过的章（不要重演，也不要换个说法再来一遍）：${history.join('、')}`);
+    if (history.length) lines.push(`已经走过的章（以下是已演完的历史，新章须接续其后果往下走，不重复演过的情节）：${history.join('、')}`);
     if (titles.length) lines.push(`已经用过的标题（新的标题不要与它们重复或近似）：${titles.join('、')}`);
     if (task === 'epic') {
         const fresh = replacingEpic || epicMode === 'establish';
@@ -3002,6 +3019,7 @@ const COMMON_RULES = [
     '- **主语不能是 {{user}}**：写「谁做了什么 → 局面变成什么样」；要让他参与，就把局面摆到他面前，然后停手。',
     '- **不许无中生有**：上下文里出现过的角色、地点、关系、财产、差事都是既成事实 —— 不要凭空增加，也不要改既有角色的属性；',
     '  严禁为了凑剧情凭空给既有角色编造不存在的旧伤、暗疾或血仇；确实需要新元素时，明说它是**新出现**的，并交代它为什么在这里。',
+    '  （注：禁止的是凭空编造设定外强敌、秘辛或破局外挂；调用**既有世界观规则、地点、随身器物、既定角色与未完琐事**来补充日常起居、修炼调息、温养器物、行前准备、途中风声与环境细节，属于合理写实填充，应当积极使用。）',
     '- **不许掀掉 {{user}} 正奔向的东西**：他在往某个方向推（期待某场戏、正在促成某件事）时，后面的安排要**沿着它走**；',
     '  不许用突发变故（天降灾变、第三方插手、被人抢先一步）把它当众作废 —— 尤其不许写「**就在…即将…之际，突然…**」，',
     '  那正是取消读者正在等的场面的写法；变局要与它**并存、或在之后**。',
@@ -3128,7 +3146,7 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
     const beats = beatsOf(main);
     const target = Math.max(BEAT_MIN, Math.min(BEAT_MAX, Math.round(toNumber(s.beatTarget, 4))));
     // 局部重排：只给剩下的拍，不要再给一整章
-    const partial = remaining > 0;
+    const partial = keep > 0 && remaining > 0;
     const budget = partial ? Math.max(1, Math.min(target, Math.round(remaining))) : target;
     const intensity = INTENSITIES[s.intensity] || INTENSITIES.normal;
     const history = completedMainTitles(root);
@@ -3139,9 +3157,11 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
     const lines = [
         '你是「故事导演」的剧情设计师，为一个正在进行的角色扮演服务。',
         partial
-            ? '你的唯一任务：**按现在的处境重排这一章剩下的拍**（已经演过的部分不许动），并把它拆成可以按顺序演出的「拍」。'
-            : '你的唯一任务：设计**下一章主线**，并把它拆成可以按顺序演出的「拍」。',
-        '规则优先级：用户在本插件里明确提出来的要求（优先满足）> 本提示词里的设计规则 > 角色卡自带设定（只作可选参考）；卡与世界书里已有的设定是**既成事实**，只能沿用、不能改写。',
+            ? '你的唯一任务：紧贴近期对话最后一幕与已演进度，**按现在的处境重排这一章剩下的拍**（已经演过的部分不许动），让剩余流程顺畅接续并自然收束。'
+            : (regenerate
+                ? '你的唯一任务：紧贴近期对话最后一幕与当前篇章定位，**推倒重设这一章主线**，并把它拆成自然衔接、有呼吸感的「拍」。'
+                : '你的唯一任务：紧贴近期对话最后一幕与当前篇章定位，设计**下一章主线**，并把它拆成自然衔接、有呼吸感的「拍」。'),
+        '规则优先级：用户在本插件里明确提出的要求与朱批（最高优先）> 近期对话最后一幕的现实处境与既成事实 > 本提示词里的设计规则 > 角色卡与世界书里的既有设定（只沿用不改写；其中面向单轮正文/战斗骰子/强制绝境的跑团惩罚规则仅作底层背景，严禁生搬硬套成每拍必遇险境）。',
         '你不写正文，只交一份给叙事者照做的演出计划。',
         '',
         ...COMMON_RULES,
@@ -3194,7 +3214,7 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
 
     if (partial) {
         lines.push(
-            `⚠ 这是**局部重排**：这一章已经演完了前 ${Math.round(keep)} 拍，你只需要设计**第 ${Math.round(keep) + 1} 拍起**的剩余内容（最多 ${budget} 拍）。`,
+            `⚠ 这是**局部重排**：这一章已经演完了前 ${Math.round(keep)} 拍，你只需要设计**第 ${Math.round(keep) + 1} 拍起**的剩余内容（上限 ${budget} 拍）。`,
             '已经演过的拍是既成事实：不要重演它们，也不要推翻它们造成的结果；但要接着它们往下走。',
             '标题 / 分卷 / 范围 / 章目标 照原样给回（可以微调措辞，但这一章的定位不要变）。',
             '',
@@ -3208,6 +3228,54 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
     } else {
         lines.push(
             '这是故事的第一章：承接开局与最近对话里已经发生的状况，不要一上来就把最大的冲突引爆。',
+            '',
+        );
+    }
+
+    if (!partial) {
+        const bridgeLine = regenerate
+            ? '   - 必须把**第 1 拍**（必要时含第 2 拍）留在前一楼的现场之后：写出眼前收尾余韵、当夜的日常安置/修炼温养/守夜或外院并行动态、时间自然推至次晨后的整装动身与门外接应，把时空桥梁搭稳再进入章纲核心场面。'
+            : '   - 必须把**第 1 拍**（必要时含第 2 拍）留在前一楼的现场之后：写出眼前的收尾余韵、当夜的日常安置/修炼温养/守夜或外院并行动态、时间自然推至次晨后的整装动身与门外接应，把时空桥梁搭稳再进入章纲核心场面。';
+        lines.push(
+            '===== 一、无缝承接前一楼（第 1 拍必须落在「现在之后」）=====',
+            '动笔拆拍前，先读取「近期对话」的**最后一幕**，锚定四件事作为第 1 拍的起点：',
+            '1. **当下时空与现场**：最后一楼停在什么时间（白天/入夜/几更）、什么地点、谁在场/谁刚离开、手头还留着什么未收的物件、余温或话头。',
+            '2. **已表达的意图与约定**：{{user}} 刚答应了什么、准备接下来干什么（比如歇息、调息修炼、整备行装、或与人约好明日几时动身），世界侧必须先接住这份当前状态。',
+            '3. **跨时/跨地必须演实过渡（禁止瞬移第 1 拍）**：',
+            '   - 若章节大纲的「起」定在**次日或另一处地点**，而最后一楼停在**当晚或旧地点**，**绝不许第 1 拍直接切到第二天或新地图！**',
+            bridgeLine,
+            '4. **首拍主语与衔接写法**：当最后一楼结束时现场只剩 {{user}} 独处（他人刚退场），第 1 拍允许以**环境/时间流转 + 承接他当下的既定常态**（如按世界观规律入定调息、静候天明）结合**他人/外院在同时段的真实动静**开场，再把次日或下一步的新局面递到他面前；不越权替他做新决定，也不硬把刚走的人扯回屋里。',
+            '',
+            '===== 二、拍数弹性与有机丰满（宁实勿凑，主动填实过渡与日常）=====',
+            '1. **目标拍数是「预算上限」，不是硬凑的指标**：',
+            `   - 本次给出的拍数范围是弹性预算（整章 ${BEAT_MIN}~${budget} 拍；实际以设定拍数为上限）。`,
+            `   - **严禁把一件小事硬切两半来凑数**（例如把「出门登车 → 路上赶路 → 下车进门」强拆成三拍空话）。若每一拍都写实写满后 3~4 拍已完整饱满，就停在 3~4 拍；只有在每一拍都言之有物、确有独立场景价值时，才排到 ${budget} 拍（或上限拍数）。`,
+            '2. **大纲只是骨架，缺肉时要主动用「日常与衔接」填实**：',
+            '   - 篇章里的一章往往只有 3~4 句骨架；直接照搬骨架要么太干太赶，要么被迫拆碎。**你应当结合当前世界书与人物当下处境，在主线节点之间主动长出有血有肉的过渡拍与呼吸拍**，让每一拍都够演一层生动正文：',
+            '     - **世界观日常与状态沉淀**：按当前世界规则与角色身份安排贴合情境的日常（如修炼界的闭门吐纳调息、炼化或温养器物、整理丹符账册；日常世界的用膳茶歇、整备行装、处理手头差事），借日常自然推进时间，同时埋出人物心境或下一拍的引线。',
+            '     - **行前与沿途见闻（有戏的转场）**：从一处前往另一处时，写清整装启程、同行路上的试探或沉默、沿途街市/关卡的风声与旁人议论，让转场自带氛围与信息增量。',
+            '     - **多线平行与配角生活**：写清在同一时段里，身边随从、护道者、对手或第三方各自在做什么真实事务（布防、打听、交涉、试探），让世界自己运转起来。',
+            '     - **事人双轨与余波缓冲**：同一拍里既推事态也见人心，借一个贴合人设的微小动作或习惯破例体现关系变化；关键事件后留一拍消化余波、整顿所得或接出下章隐线，不急着一刀收尾。',
+            '3. **写实丰满 ≠ 凭空造反派**：填充上述日常与衔接细节时，只调用**已经存在的角色、地点、器物与世界规则**，不新增设定外强敌或突发灾变。',
+            '',
+        );
+    } else {
+        lines.push(
+            '===== 一、无缝承接现场（重排第一拍必须紧贴此刻）=====',
+            '动笔前先读取「近期对话」的**最后一幕**与上面列出的「已经演过的拍」：',
+            '1. **第一条新拍就是下一秒的延续**：从对话最后一楼此刻停住的时间、地点、在场人员、未收物件与情绪张力直接往下接；**严禁**倒回章开头重演，也**严禁**毫无过渡地瞬移到另一个时间或地点。',
+            '2. **跨场必有桥**：若后续目标需要换地点或跨时段，先安排一拍合情理的收尾、日常安置/修炼整备、动身或途中缓冲，再进入新场合。',
+            '',
+            '===== 二、拍数弹性与有机丰满（宁实勿凑，主动填实过渡与日常）=====',
+            '1. **剩余拍数是「预算上限」，不是硬凑的指标**：',
+            `   - 本次只填写剩余的 1~${budget} 拍（以 ${budget} 拍为上限）。`,
+            '   - **严禁把一件事硬切两半来凑满上限**：若 1~2 拍就能把剩余推进和收尾交代饱满，就停在 1~2 拍；只有在每一拍都有独立场景价值与实打实内容时，才排满上限。',
+            '2. **主动用「日常、过渡与余波」把剩下的拍写活**：',
+            '   - 若剩余章节需要从当前现场过渡到下一场景、或需要消化刚发生的波折，应当结合当前世界书与人物处境主动填实：',
+            '     - 贴合世界观与角色状态的日常过渡（如闭门吐纳调息、温养整理随身器物、处理手头杂务、茶歇交谈）；',
+            '     - 换场路上的见闻与暗流（途中风声、同行试探、配角在同时段的并行准备）；',
+            '     - 事人双轨的人物反应与习惯小破例，以及关键事件落定后的余波缓冲。',
+            '3. **写实丰满 ≠ 凭空造反派**：只调用既有角色、地点、器物与世界规则，不新增设定外强敌或突发灾变。',
             '',
         );
     }
@@ -3229,15 +3297,17 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
     //   放在**同一次调用**里，所以不多花一次钱。
     lines.push(
         '⚠ **交稿前的合理性自检（必须做，不是可选）**：',
-        '把你想好的每一拍，拿**最近对话里的实际处境**过一遍 —— 时间（此刻是白天还是深夜、事情进行到哪一步）、',
+        partial
+            ? '把你想好的每一拍，拿**最近对话里的实际处境**过一遍 —— **重排的第一拍能否紧接最后一楼的最后一秒**、时间（此刻是白天还是深夜、事情进行到哪一步）、'
+            : '把你想好的每一拍，拿**最近对话里的实际处境**过一遍 —— **第 1 拍能否紧接最后一楼的最后一秒**、时间（此刻是白天还是深夜、事情进行到哪一步）、',
         '地点（他们现在在哪、能不能在这里发生）、在场的人（谁在场、谁不在、谁现在不可能出现）、',
         '关系与情绪状态（刚翻过脸的人不会并肩坐着喝茶）。然后：',
-        '- 有**走不通**的拍 → **现在就换掉或挪个场合**（保持那一拍要达成的结果不变），不要原样交出去指望正文模型自己扛；',
+        '- 有**走不通或跳场**的拍 → **现在就换掉、挪个场合或补出过渡拍**（保持那一拍要达成的结果不变），不要原样交出去指望正文模型自己扛；',
         '- 换了之后要**重新排一遍顺序**，保证因果仍然接得上（这一拍之所以能发生，是因为上一拍留下了什么）；',
         '- **不许**为了让某一拍成立而硬加新角色 / 新地点 / 新势力 / 新前史；',
         partial
             ? '- 局部重排仅在本次剩余拍数预算内修正，不补回已演内容，也不为达到整章最少拍数而加拍。'
-            : '- 自检之后如果不足 3 拍，就补一拍**能从当前处境自然长出来**的，而不是把被换掉的那拍再写一遍。',
+            : '- 自检之后如果不足 3 拍，就补一拍**能从当前处境自然长出来的日常过渡或余波**，而不是把同一件事硬切两半再写一遍。',
         '',
     );
 
@@ -3253,7 +3323,7 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
                 `原因：${rejected.reason || rejected.note || rejected.state}`,
                 '这一章原来的设计**整体不成立** —— 所以：',
                 '　· **不要**沿用原来的地点、人物组合、事件顺序；换一个在当前处境下真正立得住的开场与推进方式；',
-                '　· **不要**把原来的那几拍换个说法重新端上来（那是同一份失败的设计）；',
+                '　· 必须另起炉灶，重新设计开场场合、参与人物顺序与推进路径；',
                 '　· 但**这一章要服务的长线目标不能丢**：它仍然要是这条长线上往前走的一段。',
                 '　· 先读最近对话，看清此刻的时间、地点、在场的人与关系状态，从**能自然发生的事**起手。',
             );
@@ -3261,27 +3331,36 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
                 lines.push(`　· 已被废弃的那一版拍（**仅供避免重复**，不要照着改）：${rejected.badBeats.join('；')}`);
             }
             lines.push('');
+        } else if (!partial) {
+            lines.push(
+                '⚠ 本次是**推倒重新设计**：此前那版拍列表在实际场景中立不住（或用户要求换一版全新推进方式）。',
+                '请以**此刻「近期对话最后一幕」的真实时间、地点、在场人物与关系状态**为起跑线，从头推演一条真正立得住、有日常呼吸与因果递进的新方案。',
+            );
+            if (rejected?.note) lines.push(`问题说明：${rejected.note}`);
+            lines.push('');
         } else {
             lines.push(
                 '⚠ 本次是**重新设计**：正文模型在真正落笔时判定当前的拍在这个场景里站不住。',
-                '请按**现在的处境**（最近对话里的时间、地点、在场的人、关系状态）重新设计，而不是把原来那几拍换个说法。',
+                '请以**此刻最近对话里的真实时间、地点、在场人物与关系状态**为起点，从头推演一条真正站得住的新因果链。',
             );
             if (rejected?.note) lines.push(`它的原话：${rejected.note}`);
             lines.push('');
         }
     }
 
-    const curTitle = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
-    if (curTitle) lines.push(`当前正在演的章：「${curTitle}」${beats.length ? `（共 ${beats.length} 拍）` : ''}`);
-    const curGoal = String(unwrap(main[MAIN_GOAL]) ?? '').trim();
-    if (curGoal) lines.push(`当前章目标：${curGoal}`);
+    if (partial || regenerate) {
+        const curTitle = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
+        if (curTitle) lines.push(`当前正在演的章：「${curTitle}」${beats.length ? `（共 ${beats.length} 拍）` : ''}`);
+        const curGoal = String(unwrap(main[MAIN_GOAL]) ?? '').trim();
+        if (curGoal) lines.push(`当前章目标：${curGoal}`);
+        lines.push('');
+    }
 
     lines.push(
-        '',
         '这一章的要求：',
         partial
-            ? `- 只写剩余的 ${budget} 拍（**宁少勿多**），每拍必须能在正文里被真正叙述出来，不要停在「即将发生」。`
-            : `- 拍数 ${BEAT_MIN}~${budget} 拍（**宁少勿多**：一两拍能说清就别硬拆），每拍必须能在正文里被真正叙述出来，不要停在「即将发生」。`,
+            ? `- 只写剩余的 1~${budget} 拍（${budget} 为上限预算；按实际需要收束，不必为填满而硬拆凑数），每拍必须能在正文里演出一整层楼的丰富画面与细节，不要停在「即将发生」。`
+            : `- 拍数 ${BEAT_MIN}~${budget} 拍（${budget} 为预算上限，非硬凑指标；宁实勿凑，拒绝把一件事硬掰成几条空话，3~4 拍已饱满即可收束，材料充实再排至 ${budget} 拍），每拍必须能在正文里演出一整层楼的丰富画面与细节，不要停在「即将发生」。`,
         '- 每拍独占一行，用 `1. ` 起头。',
         '',
         `- 整体节奏：${intensity.label} —— ${intensity.directive}`,
@@ -3294,7 +3373,7 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
         '篇章: 〔所属篇章内容〕',
         '范围: 〔本章范围内容〕',
         '章目标: 〔本章目标内容〕',
-        partial ? `拍: 只填写剩余的 ${budget} 拍，从 1 连续编号` : `拍: 共 ${BEAT_MIN}~${budget} 拍，从 1 连续编号`,
+        partial ? `拍: 只填写剩余的 ${budget} 拍以内（上限 ${budget} 拍，按实际需要 1~${budget} 拍），从 1 连续编号` : `拍: 共 ${BEAT_MIN}~${budget} 拍（${budget} 为上限预算，宁实勿凑），从 1 连续编号`,
         '1. 〔第一拍内容〕',
         '2. 〔第二拍内容；按实际数量继续或删减编号项〕',
         '剧情锚点: 与以上拍逐条对应，数量相同，从 1 连续编号',
@@ -3654,7 +3733,9 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
     const anti = antiRepeatBlock(task, taskOpts);
     if (anti) blocks.push(anti);
     const tail = {
-        chapter: '请按上面的格式输出一个 <StoryChapters> 区块。',
+        chapter: taskOpts.keep > 0
+            ? '请先对齐「近期对话最后一幕的即时时空与余波」，检查重排第 1 拍是否能紧接当下现场；在剩余预算上限内按实际需要定拍数（宁实勿凑，主动以过渡衔接与事人细节填实），再按上面的格式输出一个 <StoryChapters> 区块。'
+            : '请先对齐「近期对话最后一幕的即时时空与余波」，检查第 1 拍是否能无缝接上最后一楼；在预算上限内按实际需要弹性定拍数（宁实勿凑，主动以世界观日常、过渡衔接与事人细节填实），再按上面的格式输出一个 <StoryChapters> 区块。',
         thread: '请按上面的格式输出一个 <StoryThreads> 区块。',
         interlude: '请按上面的格式输出一个 <StoryInterludeChapter> 区块。',
         side: '请按上面的格式输出一个 <StoryInterlude> 区块。',
@@ -4047,7 +4128,7 @@ function modeSystemPrompt(userText) {
 function configuredSystemPrompt(builtin, options = {}) {
     const s = settings();
     const target = Math.max(BEAT_MIN, Math.min(BEAT_MAX, Math.round(toNumber(s.beatTarget, 4))));
-    return configureDesignPrompt(builtin, {}, { beatTarget: target, beatBudget: options.remaining > 0 ? Math.max(1, Math.min(target, Math.round(options.remaining))) : target,
+    return configureDesignPrompt(builtin, {}, { beatTarget: target, beatBudget: (options.keep > 0 && options.remaining > 0) ? Math.max(1, Math.min(target, Math.round(options.remaining))) : target,
         interludeBeats: Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(s.interludeBeats, 3)))), chaptersPerEpic: chaptersPerEpic(),
         intensity: (INTENSITIES[s.intensity] || INTENSITIES.normal).label, tone: toneDirective(s.tone), ...options });
 }
@@ -5071,11 +5152,11 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
             regenerate,
             rejected,
             keep,
-            remaining: remainingBeatBudget(keep, settings().beatTarget),
+            remaining: keep > 0 ? remainingBeatBudget(keep, settings().beatTarget) : 0,
             quiet,
             userText,
             // ★ 朱批只影响这一次重生成（不进钉住、不落盘）。
-            taskOpts: { critique },
+            taskOpts: { critique, regenerate, keep },
         });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
@@ -7480,7 +7561,7 @@ async function regenerateRemainingBeats() {
         '这是一次**局部重排**，只重写剩下的拍：',
         `已经演过的 ${played} 拍（不要重演、不要推翻它们造成的既成事实）：${beats.slice(0, played).map((text, index) => `${index + 1}. ${text}`).join('；') || '（无）'}`,
         `需要重排的剩余内容（原计划）：${tail.map((text, index) => `${played + index + 1}. ${text}`).join('；') || '（无）'}`,
-        `请按现在的处境重新设计，并且**只给剩余的拍**，数量不要超过原来的 ${Math.max(1, tail.length)} 拍。`,
+        `请按现在的处境重新设计，并且**只给剩余的拍**（1~${Math.max(1, tail.length)} 拍，不要超过 ${Math.max(1, tail.length)} 拍，也不用硬拆凑满）。`,
         '章标题 / 分卷 / 范围 / 章目标 可以照原样给回，也可以按新的处境微调——但这一章的定位不要变。',
     ].join('\n');
     await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played });

@@ -49,9 +49,11 @@ const c = vm.createContext({...model, createMessageRefreshQueue, AbortController
 vm.runInContext(code, c, {filename: 'index.js'});
 const run = (s) => vm.runInContext(s, c);
 run('settings().run.chatId=chatKey();settings().run.armedAt=0;');
-// 造一套现场：当前主线（已演 2 拍）、当前篇章、章节史、旧篇章名单
-run(`settings().story.主线={...emptyMain(),标题:'名单之后',篇章:'旧画册的线索',范围:'画室、评奖经办处、导师的办公室',
-       章目标:'弄清名额是怎么被换的',拍:['她去经办处问，被挡回来','她在走廊听见那学生通电话','她直接找上那学生问名单的事'],当前拍:3};
+// 造一套现场：next = 上一章（名单出来）已全部演完；partial / regen = 当前章（名单之后）演到第 3 拍
+const seedTitle = mode === 'next' ? '名单出来' : '名单之后';
+const seedBeat = mode === 'next' ? 4 : 3;
+run(`settings().story.主线={...emptyMain(),标题:'${seedTitle}',篇章:'旧画册的线索',范围:'画室、评奖经办处、导师的办公室',
+       章目标:'弄清名额是怎么被换的',拍:['她去经办处问，被挡回来','她在走廊听见那学生通电话','她直接找上那学生问名单的事'],当前拍:${seedBeat}};
     settings().story.史诗={...emptyEpic(),标题:'旧画册的线索',
        篇章:'她要在导师与自己的画之间选一个：画室的位置、评奖的名额、那份她不敢承认的天赋。',
        章内容:['她第一次在画室通宵，被导师撞见，两人因为一笔颜色吵起来。','名单出来时，她的名字被换成了导师的另一个学生。','她去找经办人问清楚，撞见那学生正在替导师处理旧事。','决赛那天她把画换了。'],
@@ -83,7 +85,7 @@ const userText = mode === 'partial'
         '这是一次**局部重排**，只重写剩下的拍：',
         '已经演过的 2 拍（不要重演、不要推翻它们造成的既成事实）：1. 她去经办处问，被挡回来；2. 她在走廊听见那学生通电话',
         '需要重排的剩余内容（原计划）：3. 她直接找上那学生问名单的事',
-        '请按现在的处境重新设计，并且**只给剩余的拍**，数量不要超过原来的 1 拍。',
+        '请按现在的处境重新设计，并且**只给剩余的拍**（1~1 拍，不要超过 1 拍，也不用硬拆凑满）。',
         '章标题 / 分卷 / 范围 / 章目标 可以照原样给回，也可以按新的处境微调——但这一章的定位不要变。',
     ].join('\n')
     : '';
@@ -92,7 +94,7 @@ const opts = `{ regenerate:${regenerate}, rejected:${JSON.stringify(rejected)}, 
 const args = `{ regenerate:${regenerate}, rejected:${JSON.stringify(rejected)}, keep:${keep}, remaining:${remaining}, epicMode:'' }`;
 const builtin = run(`buildChapterSystemPrompt(${opts})`);
 const system = run(`configuredSystemPrompt(buildChapterSystemPrompt(${opts}), ${JSON.stringify({ task: 'chapter', regenerate, rejected, keep, remaining } )})`);
-const user = await run(`buildUserPrompt('chapter', ${JSON.stringify(userText)}, { critique: '' })`);
+const user = await run(`buildUserPrompt('chapter', ${JSON.stringify(userText)}, { critique: '', regenerate:${regenerate}, keep:${keep} })`);
 
 const out = [];
 out.push(`# ${titles[mode] || mode} · 真正发给故事神谕的两条消息 · 全文\n`);
