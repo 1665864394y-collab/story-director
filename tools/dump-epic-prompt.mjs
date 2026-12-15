@@ -62,16 +62,25 @@ run(`settings().story.主线={...emptyMain(),标题:'名单之后',篇章:'旧�
     settings().run.epicHistory=[];`);
 
 const out = [];
+const titles = {
+    establish: '重新定篇章（换一部）',
+    evolve: '按现在的情况重新校准',
+    audit: '篇章检查',
+};
+const whenToUse = {
+    establish: '上一部篇章翻篇 / 还没有篇章，点「重新定篇章（换一部）」或自动开新的一部时发送：定下接下来这一部并排好章表。',
+    evolve: '一章演完、剧情偏离原本走向时点「按现在的情况重新校准」发送：只改还没演的章，已演过的章不动。',
+    audit: '一章刚演完时自动发送：检查往后还没演的章在「已发生的事」之后还走不走得通；走得通就原样照抄回来，默认不动。',
+};
 out.push(`# 生成篇章（mode=${mode}）真正发给故事神谕的两条消息 · 全文\n`);
+out.push(`> 什么时候用：${whenToUse[mode]}\n`);
 out.push('> 由 `tools/dump-epic-prompt.mjs` 用真实函数生成；世界书/近期对话不是插件注入，用占位文字替代。\n');
 
-const builtin = run(`buildEpicSystemPrompt({mode:'${mode}',tone:toneDirective(settings().tone),chapter:${mode === 'establish' ? 0 : 2}})`);
 const system = run(`configuredSystemPrompt(buildEpicSystemPrompt({mode:'${mode}',tone:toneDirective(settings().tone),chapter:${mode === 'establish' ? 0 : 2}}),{task:'epic',regenerate:false,rejected:null,keep:0,remaining:0,epicMode:'${mode}'})`);
 const user = await f_await(run, `buildUserPrompt('epic', '', {replacingEpic:${mode === 'establish'},epicMode:'${mode}'})`);
 
-out.push('\n## ① 系统提示词（system）—— 最终版（经过字段写法改写之后）\n\n```text\n' + system + '\n```\n');
+out.push('\n## ① 系统提示词（system）\n\n```text\n' + system + '\n```\n');
 out.push('\n## ② 用户消息（user）\n\n```text\n' + user + '\n```\n');
-out.push('\n## 附：改写前的系统提示词（buildEpicSystemPrompt 原样）\n\n```text\n' + builtin + '\n```\n');
 process.stdout.write(out.join(''));
 
 function f_await(runFn, expr) {

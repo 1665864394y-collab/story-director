@@ -66,8 +66,13 @@ run(`settings().story.主线={...emptyMain(),标题:'名单之后',篇章:'旧�
 
 const titles = {
     next: '设计下一章（生成整章 + 拍）',
-    partial: '局部重排剩下的拍',
+    partial: '只重排剩下的拍（保留已演部分）',
     regen: '重新生成本章（整章推倒重写）',
+};
+const whenToUse = {
+    next: '点「设计下一章」（或自动开章）时发送：这一章还没开始写，一次设计出这一章并拆成拍。',
+    partial: '点「只重排剩下的拍」时发送：这一章已经演了前 2 拍，保留已演的拍，只重新设计还没演的拍。',
+    regen: '点「重新生成本章」、或正文模型回报这章走不通需要重设时发送：整章推倒重来，拍从 1 开始。',
 };
 const keep = mode === 'partial' ? 2 : 0;
 const remaining = mode === 'partial' ? 3 : 0;
@@ -91,8 +96,8 @@ const user = await run(`buildUserPrompt('chapter', ${JSON.stringify(userText)}, 
 
 const out = [];
 out.push(`# ${titles[mode] || mode} · 真正发给故事神谕的两条消息 · 全文\n`);
+out.push(`> 什么时候用：${whenToUse[mode]}\n`);
 out.push('> 由 `tools/dump-chapter-full.mjs` 用真实函数生成；世界书/近期对话不是插件注入，用占位文字替代。\n');
-out.push('\n## ① 系统提示词（system）—— 最终版（经过字段写法改写之后）\n\n```text\n' + system + '\n```\n');
+out.push('\n## ① 系统提示词（system）\n\n```text\n' + system + '\n```\n');
 out.push('\n## ② 用户消息（user）\n\n```text\n' + user + '\n```\n');
-out.push('\n## 附：改写前的系统提示词（buildChapterPrompt 原样）\n\n```text\n' + builtin + '\n```\n');
 process.stdout.write(out.join(''));
