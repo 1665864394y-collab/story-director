@@ -17,8 +17,7 @@ test('remaining>0 with keep===0 is not treated as a partial replan', () => {
     assert.ok(!prompt.includes('局部重排'), '开新章不该进局部重排');
     assert.ok(!prompt.includes('剩余的 6 拍'));
     assert.ok(prompt.includes('无缝承接前一楼'));
-    assert.ok(prompt.includes('拍数按用户设定与有机丰满'));
-    assert.ok(prompt.includes('必须排满 4 拍'), '用户填的拍数必须被当成硬要求');
+    assert.ok(prompt.includes('拍数弹性与有机丰满'));
 });
 
 test('keep>0 && remaining>0 enters partial replan and keeps its minimum-beat guard', () => {
@@ -26,7 +25,6 @@ test('keep>0 && remaining>0 enters partial replan and keeps its minimum-beat gua
     const prompt = f.build('buildChapterSystemPrompt', { remaining: 3, keep: 2 });
     assert.ok(prompt.includes('局部重排'));
     assert.ok(prompt.includes('剩余的 3 拍'));
-    assert.ok(prompt.includes('必须排满 3 拍'));
     assert.ok(prompt.includes('不为达到整章最少拍数而加拍'));
     assert.ok(!prompt.includes('自检之后如果不足 3 拍'));
 });

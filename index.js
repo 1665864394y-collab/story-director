@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.68.0';
+const VERSION = '0.67.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -3246,10 +3246,10 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
             bridgeLine,
             '4. **首拍主语与衔接写法**：当最后一楼结束时现场只剩 {{user}} 独处（他人刚退场），第 1 拍允许以**环境/时间流转 + 承接他当下的既定常态**（如按世界观规律入定调息、静候天明）结合**他人/外院在同时段的真实动静**开场，再把次日或下一步的新局面递到他面前；不越权替他做新决定，也不硬把刚走的人扯回屋里。',
             '',
-            '===== 二、拍数按用户设定与有机丰满（必须排满，宁实勿凑）=====',
-            '1. **拍数以用户设定为准，必须排满**：',
-            `   - 本次整章固定 ${budget} 拍（用户设定），**必须排满 ${budget} 拍**，不得少排，也不得超出。`,
-            `   - **每拍都必须言之有物、有独立场景价值**：不允许把一件小事干瘪切碎来充数（例如把「出门登车 → 路上赶路 → 下车进门」硬拆成三拍空话）；材料不够就用下面第二条的日常与过渡填实，让每一拍都够演一层生动正文。`,
+            '===== 二、拍数弹性与有机丰满（宁实勿凑，主动填实过渡与日常）=====',
+            '1. **目标拍数是「预算上限」，不是硬凑的指标**：',
+            `   - 本次给出的拍数范围是弹性预算（整章 ${BEAT_MIN}~${budget} 拍；实际以设定拍数为上限）。`,
+            `   - **严禁把一件小事硬切两半来凑数**（例如把「出门登车 → 路上赶路 → 下车进门」强拆成三拍空话）。若每一拍都写实写满后 3~4 拍已完整饱满，就停在 3~4 拍；只有在每一拍都言之有物、确有独立场景价值时，才排到 ${budget} 拍（或上限拍数）。`,
             '2. **大纲只是骨架，缺肉时要主动用「日常与衔接」填实**：',
             '   - 篇章里的一章往往只有 3~4 句骨架；直接照搬骨架要么太干太赶，要么被迫拆碎。**你应当结合当前世界书与人物当下处境，在主线节点之间主动长出有血有肉的过渡拍与呼吸拍**，让每一拍都够演一层生动正文：',
             '     - **世界观日常与状态沉淀**：按当前世界规则与角色身份安排贴合情境的日常（如修炼界的闭门吐纳调息、炼化或温养器物、整理丹符账册；日常世界的用膳茶歇、整备行装、处理手头差事），借日常自然推进时间，同时埋出人物心境或下一拍的引线。',
@@ -3266,10 +3266,10 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
             '1. **第一条新拍就是下一秒的延续**：从对话最后一楼此刻停住的时间、地点、在场人员、未收物件与情绪张力直接往下接；**严禁**倒回章开头重演，也**严禁**毫无过渡地瞬移到另一个时间或地点。',
             '2. **跨场必有桥**：若后续目标需要换地点或跨时段，先安排一拍合情理的收尾、日常安置/修炼整备、动身或途中缓冲，再进入新场合。',
             '',
-            '===== 二、拍数按用户设定与有机丰满（必须排满，宁实勿凑）=====',
-            '1. **剩余拍数以用户设定为准，必须排满**：',
-            `   - 本次只填写剩余的 ${budget} 拍（用户设定：这一章共 ${Math.round(keep) + budget} 拍，已演 ${Math.round(keep)} 拍），**必须排满 ${budget} 拍**，不得少排，也不得超出。`,
-            `   - **不得少排，也不得把一件事干瘪切碎凑数**：每一拍都要有独立场景价值与实打实内容；材料不够就用日常过渡、途中见闻、配角并行或余波缓冲填实。`,
+            '===== 二、拍数弹性与有机丰满（宁实勿凑，主动填实过渡与日常）=====',
+            '1. **剩余拍数是「预算上限」，不是硬凑的指标**：',
+            `   - 本次只填写剩余的 1~${budget} 拍（以 ${budget} 拍为上限）。`,
+            '   - **严禁把一件事硬切两半来凑满上限**：若 1~2 拍就能把剩余推进和收尾交代饱满，就停在 1~2 拍；只有在每一拍都有独立场景价值与实打实内容时，才排满上限。',
             '2. **主动用「日常、过渡与余波」把剩下的拍写活**：',
             '   - 若剩余章节需要从当前现场过渡到下一场景、或需要消化刚发生的波折，应当结合当前世界书与人物处境主动填实：',
             '     - 贴合世界观与角色状态的日常过渡（如闭门吐纳调息、温养整理随身器物、处理手头杂务、茶歇交谈）；',
@@ -3359,8 +3359,8 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
     lines.push(
         '这一章的要求：',
         partial
-            ? `- 只写剩余的 ${budget} 拍（用户设定；**必须排满 ${budget} 拍**，不得少排或超出），每拍必须能在正文里演出一整层楼的丰富画面与细节，不要停在「即将发生」。`
-            : `- 拍数固定 ${budget} 拍（用户设定；**必须排满 ${budget} 拍**，不得少排或超出），每拍必须能在正文里演出一整层楼的丰富画面与细节，不要停在「即将发生」。`,
+            ? `- 只写剩余的 1~${budget} 拍（${budget} 为上限预算；按实际需要收束，不必为填满而硬拆凑数），每拍必须能在正文里演出一整层楼的丰富画面与细节，不要停在「即将发生」。`
+            : `- 拍数 ${BEAT_MIN}~${budget} 拍（${budget} 为预算上限，非硬凑指标；宁实勿凑，拒绝把一件事硬掰成几条空话，3~4 拍已饱满即可收束，材料充实再排至 ${budget} 拍），每拍必须能在正文里演出一整层楼的丰富画面与细节，不要停在「即将发生」。`,
         '- 每拍独占一行，用 `1. ` 起头。',
         '',
         `- 整体节奏：${intensity.label} —— ${intensity.directive}`,
@@ -3373,7 +3373,7 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
         '篇章: 〔所属篇章内容〕',
         '范围: 〔本章范围内容〕',
         '章目标: 〔本章目标内容〕',
-        partial ? `拍: 只填写剩余的 ${budget} 拍（用户设定，必须排满 ${budget} 拍），从 1 连续编号` : `拍: 共 ${budget} 拍（用户设定，必须排满 ${budget} 拍），从 1 连续编号`,
+        partial ? `拍: 只填写剩余的 ${budget} 拍以内（上限 ${budget} 拍，按实际需要 1~${budget} 拍），从 1 连续编号` : `拍: 共 ${BEAT_MIN}~${budget} 拍（${budget} 为上限预算，宁实勿凑），从 1 连续编号`,
         '1. 〔第一拍内容〕',
         '2. 〔第二拍内容；按实际数量继续或删减编号项〕',
         '剧情锚点: 与以上拍逐条对应，数量相同，从 1 连续编号',
@@ -3734,8 +3734,8 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
     if (anti) blocks.push(anti);
     const tail = {
         chapter: taskOpts.keep > 0
-            ? '请先对齐「近期对话最后一幕的即时时空与余波」，检查重排第 1 拍是否能紧接当下现场；按用户设定的剩余拍数排满（每拍写实写足，宁实勿凑，主动以过渡衔接与事人细节填实），再按上面的格式输出一个 <StoryChapters> 区块。'
-            : '请先对齐「近期对话最后一幕的即时时空与余波」，检查第 1 拍是否能无缝接上最后一楼；按用户设定的拍数排满（每拍写实写足，宁实勿凑，主动以世界观日常、过渡衔接与事人细节填实），再按上面的格式输出一个 <StoryChapters> 区块。',
+            ? '请先对齐「近期对话最后一幕的即时时空与余波」，检查重排第 1 拍是否能紧接当下现场；在剩余预算上限内按实际需要定拍数（宁实勿凑，主动以过渡衔接与事人细节填实），再按上面的格式输出一个 <StoryChapters> 区块。'
+            : '请先对齐「近期对话最后一幕的即时时空与余波」，检查第 1 拍是否能无缝接上最后一楼；在预算上限内按实际需要弹性定拍数（宁实勿凑，主动以世界观日常、过渡衔接与事人细节填实），再按上面的格式输出一个 <StoryChapters> 区块。',
         thread: '请按上面的格式输出一个 <StoryThreads> 区块。',
         interlude: '请按上面的格式输出一个 <StoryInterludeChapter> 区块。',
         side: '请按上面的格式输出一个 <StoryInterlude> 区块。',
@@ -7562,14 +7562,11 @@ async function openRemainingReplanDialog() {
     }
     const played = Math.max(0, beat - 1);
     const pinnedChapter = String(s.run.chapterPin || '').trim();
-    const dialogMax = 6;
-    const minTotal = Math.max(BEAT_MIN, Math.min(dialogMax, played + 1));
-    const defaultTotal = Math.max(minTotal, Math.min(dialogMax, Math.round(toNumber(s.beatTarget, 4))));
     const body = document.createElement('div');
     body.className = 'sd-chapter-form';
     body.innerHTML = `
         <p class="sd-dialog-note">
-            <b>只重排剩下的拍</b>：已经演过的前 ${played} 拍不动，只重写剩下的拍（第 ${played + 1} 拍起）。下方填的拍数会严格按数排满。
+            <b>只重排剩下的拍</b>：已经演过的前 ${played} 拍不动，只重写第 ${played + 1}~${beats.length} 拍。这里写的只影响这次重排。
         </p>
         ${pinnedChapter ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上）：<br>${esc(pinnedChapter)}</p>` : ''}
         <label class="sd-dialog-field">
@@ -7579,9 +7576,6 @@ async function openRemainingReplanDialog() {
         <label class="sd-dialog-field">
             <span>朱批 —— 原计划的剩余拍<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 剩的拍太快，第 3 拍就摊牌了&#10;· 地点接不上刚才的现场&#10;· 全是打斗，我要的是人情和试探"></textarea>
-        </label>
-        <label class="sd-dialog-field"><span>重排后这一章共几拍（含已演的 ${played} 拍；${minTotal}~${dialogMax}）</span>
-            <input data-field="beats" type="number" min="${minTotal}" max="${dialogMax}" step="1" value="${esc(String(defaultTotal))}">
         </label>
         <p class="sd-dialog-hint">${pinHint('包括只重排剩下的拍、审查打回重排')}换章后自动失效。<br>${CRITIQUE_HINT}</p>
     `;
@@ -7605,10 +7599,6 @@ async function openRemainingReplanDialog() {
         if (ask) { pinAsk({ task: 'chapter', ask }); toast('已记住这一章的要求 —— 以后重生成都会带上它。', 'success'); }
         else { clearPin('chapter'); }
     }
-    if (picked.fields && picked.fields.beats !== undefined) {
-        const total = Math.max(minTotal, Math.min(dialogMax, Math.round(toNumber(picked.fields.beats, defaultTotal))));
-        if (total !== settings().beatTarget) { settings().beatTarget = total; save(); }
-    }
     await regenerateRemainingBeats({ ask, critique });
     return;
 }
@@ -7625,7 +7615,6 @@ async function regenerateRemainingBeats({ ask = '', critique = '' } = {}) {
     }
     const played = Math.max(0, beat - 1);
     const tail = beats.slice(played);
-    const remainBudget = remainingBeatBudget(played, settings().beatTarget);
     const pinned = String(settings().run.chapterPin || '').trim();
     const askText = ask && ask !== pinned ? `用户对这次局部重排的要求（优先满足）：\n${ask}` : '';
     const userText = [
@@ -7633,7 +7622,7 @@ async function regenerateRemainingBeats({ ask = '', critique = '' } = {}) {
         '这是一次**局部重排**，只重写剩下的拍：',
         `已经演过的 ${played} 拍（不要重演、不要推翻它们造成的既成事实）：${beats.slice(0, played).map((text, index) => `${index + 1}. ${text}`).join('；') || '（无）'}`,
         `需要重排的剩余内容（原计划）：${tail.map((text, index) => `${played + index + 1}. ${text}`).join('；') || '（无）'}`,
-        `请按现在的处境重新设计，并且**只给剩余的 ${remainBudget} 拍**（用户设定这一章共 ${played + remainBudget} 拍，必须排满这 ${remainBudget} 拍，不得少排或超出）；每拍写实写足，不要用空话硬拆凑数。`,
+        `请按现在的处境重新设计，并且**只给剩余的拍**（1~${Math.max(1, tail.length)} 拍，不要超过 ${Math.max(1, tail.length)} 拍，也不用硬拆凑满）。`,
         '章标题 / 分卷 / 范围 / 章目标 可以照原样给回，也可以按新的处境微调——但这一章的定位不要变。',
     ].filter(Boolean).join('\n');
     await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter') });
