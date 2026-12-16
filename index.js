@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.70.2';
+const VERSION = '0.70.3';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2371,7 +2371,7 @@ function cleanupStatusEchoInChat({ notify = true } = {}) {
  *   · `chapter`：只给**当前这一章**（含聚焦到哪一拍、这一章要埋的伏笔）+ 章节史压缩成「章名（目标）」一行；
  *   · 其它（篇章 / 支线 / 插曲 / 间章）：保持原来的口袋，但同样把章节史压成一行。
  */
-function focusedStateBlock(task, { replacingEpic = false, regenerate = false, keep = 0, epicMode = '' } = {}) {
+function focusedStateBlock(task, { replacingEpic = false, regenerate = false, keep = 0, epicMode = '', preserveCurrent = false } = {}) {
     const s = settings();
     const root = rootOf();
     const lines = [];
@@ -2475,7 +2475,9 @@ function focusedStateBlock(task, { replacingEpic = false, regenerate = false, ke
                 lines.push(`拍（已作废旧版，仅避坑参考）：${beats.map((b) => `·${b}`).join('　')}`);
             } else {
                 lines.push(`拍（▶ = 正在演）：${beats.map((b, i) => `${i + 1 === current ? '▶' : '·'}${b}`).join('　')}`);
-                lines.push(`已经演到第 ${current} 拍（**前面的不要再重演**）。`);
+                lines.push(preserveCurrent && keep >= current
+                    ? `已经演到第 ${current} 拍（前 ${Math.round(keep)} 拍含当前正在演的第 ${current} 拍全部保留不动，只调整第 ${Math.round(keep) + 1} 拍起的后续收尾）。`
+                    : `已经演到第 ${current} 拍（**前面的不要再重演**）。`);
             }
         }
         lines.push('');
@@ -3194,7 +3196,7 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
     );
     return lines.join('\n');
 }
-function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaining = 0, keep = 0, evolution = '' } = {}) {
+function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaining = 0, keep = 0, evolution = '', preserveCurrent = false } = {}) {
     const s = settings();
     const root = rootOf();
     const main = mainOf(root);
@@ -3270,9 +3272,14 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
     }
 
     if (partial) {
+        const keptCount = Math.round(keep);
         lines.push(
-            `⚠ 这是**局部重排**：这一章已经演完了前 ${Math.round(keep)} 拍，你只需要设计**第 ${Math.round(keep) + 1} 拍起**的剩余内容（目标为剩余的 ${budget} 拍${budget > 1 ? `，确不宜续排时最多允许少 1 拍即 ${minGoal}~${budget} 拍` : ''}）。`,
-            '已经演过的拍是既成事实：不要重演它们，也不要推翻它们造成的结果；但要接着它们往下走。',
+            preserveCurrent
+                ? `⚠ 这是**局部重排（保留已演及当前拍，仅微调后续收尾）**：这一章的前 ${keptCount} 拍（含已演完与当前正在演的第 ${keptCount} 拍）保持原样不动，你只需要重写**第 ${keptCount + 1} 拍起**的剩余收尾拍（目标为剩余的 ${budget} 拍${budget > 1 ? `，确不宜续排时最多允许少 1 拍即 ${minGoal}~${budget} 拍` : ''}）。`
+                : `⚠ 这是**局部重排**：这一章已经演完了前 ${keptCount} 拍，你只需要设计**第 ${keptCount + 1} 拍起**的剩余内容（目标为剩余的 ${budget} 拍${budget > 1 ? `，确不宜续排时最多允许少 1 拍即 ${minGoal}~${budget} 拍` : ''}）。`,
+            preserveCurrent
+                ? `前 ${keptCount} 拍是已演或正在演的既定安排：不要重演或改动第 ${keptCount} 拍，紧接着第 ${keptCount} 拍之后自然往收尾接。`
+                : '已经演过的拍是既成事实：不要重演它们，也不要推翻它们造成的结果；但要接着它们往下走。',
             '标题 / 分卷 / 范围 / 章目标 通常照原样给回（可以微调措辞；若用户要求或朱批明确调整了本章走向，也可随之调整）。',
             '',
         );
@@ -4322,7 +4329,7 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
             : task === 'interlude' ? buildInterludeChapterSystemPrompt({ rejected, count: taskOpts.count })
                 // ★ 0.51.0：把某一拍拆成几格（写细一点）
                 : task === 'subdiv' ? buildSubdivSystemPrompt({ beat: taskOpts.beat, rejected })
-                    : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))) }));
+                    : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))), preserveCurrent: Boolean(taskOpts.preserveCurrent) }));
     const system = configuredSystemPrompt(builtin, {
         task, regenerate, rejected, keep, remaining,
         epicMode: taskOpts.epicMode,
@@ -4445,13 +4452,14 @@ function reportBlockFailure(tag, raw, extra = '') {
  *
  * `restart: true` 是 `keep: 0` 的显式写法（更不容易被误读），两者都表示整章重来。
  */
-async function applyChapter(chapter, { live = null, quiet = false, keep = undefined, restart = false } = {}) {
+async function applyChapter(chapter, { live = null, quiet = false, keep = undefined, restart = false, preserveCurrent = false } = {}) {
     const s = settings();
     const fresh = Array.isArray(chapter?.[MAIN_BEATS]) ? chapter[MAIN_BEATS] : [];
     const previous = mainState(live);
     const old = beatsOf(previous);
     // 已经真的演过几拍：以 MVU 里的「当前拍 - 1」为准（这是唯一的真相来源）
-    const alreadyPlayed = Math.max(0, Math.min(old.length, currentBeat(previous) - 1));
+    const activeBeatNow = Math.max(1, Math.min(Math.max(1, old.length), currentBeat(previous)));
+    const alreadyPlayed = Math.max(0, Math.min(old.length, activeBeatNow - 1));
     const prevFinished = old.length > 0
         && (currentBeat(previous) > old.length || truthy(previous[KEY_CHAPTER_DONE]) || truthy(previous[MAIN_CLOSED]));
     const adoptNextAfterFinished = !restart && (keep === undefined || keep === null) && prevFinished;
@@ -4460,6 +4468,8 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
         : (keep === undefined || keep === null
             ? alreadyPlayed                                   // 默认：保住已演的，接着往后排
             : Math.max(0, Math.min(old.length, Math.round(toNumber(keep, 0)))));
+    const keepActiveCursor = Boolean(preserveCurrent && played > 0 && !prevFinished);
+    const nextBeat = keepActiveCursor ? Math.min(played, activeBeatNow) : played + 1;
     if (!fresh.length && played <= 0) {
         if (!quiet) toast('这一章没有拍列表，没有采用。', 'warning');
         return false;
@@ -4482,7 +4492,7 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
         [MAIN_GOAL]: played > 0 ? (String(unwrap(previous[MAIN_GOAL]) ?? '').trim() || chapter[MAIN_GOAL]) : chapter[MAIN_GOAL],
         [MAIN_BEATS]: beats,
         [MAIN_ANCHORS]: anchors,
-        [KEY_BEAT]: played + 1,
+        [KEY_BEAT]: nextBeat,
         [KEY_BEAT_DONE]: false,
         [KEY_CHAPTER_DONE]: false,
         [KEY_READY]: false,
@@ -4505,7 +4515,7 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
     };
     await patchMain(fields, { live });
     const rt = s.run;
-    rt.focusBeat = played + 1;
+    rt.focusBeat = nextBeat;
     markBeatTurn(rt);
     rt.outlineReceipt = null;
     rt.outlineHold = '';
@@ -4534,9 +4544,11 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
     syncMainInjection();
     if (!panel?.hidden) render();
     if (!quiet) {
-        toast(played > 0
-            ? `已重排第 ${played + 1} 拍起的内容（共 ${beats.length} 拍，前 ${played} 拍没动）。`
-            : `已开新章「${chapter[MAIN_TITLE]}」（${beats.length} 拍），从下一轮开始引导。`, 'success');
+        toast(keepActiveCursor
+            ? `已保留前 ${played} 拍（当前仍停在第 ${nextBeat} 拍），仅更新第 ${played + 1} 拍起的后续收尾（共 ${beats.length} 拍）。`
+            : (played > 0
+                ? `已重排第 ${played + 1} 拍起的内容（共 ${beats.length} 拍，前 ${played} 拍没动）。`
+                : `已开新章「${chapter[MAIN_TITLE]}」（${beats.length} 拍），从下一轮开始引导。`), 'success');
     }
     return true;
 }
@@ -4808,6 +4820,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     const mainLive = Boolean(mainTitle || mainBeats.length) && !truthy(mainBox[MAIN_CLOSED]);
     const canKeepCurrent = extending && mainLive && written < currentTotal;
     const canSyncMain = canKeepCurrent && mainBeats.length > 0 && curBeat <= mainBeats.length;
+    const canSyncTailOnly = canSyncMain && curBeat < mainBeats.length;
     const playedBeats = Math.max(0, Math.min(mainBeats.length, curBeat - 1));
     const defaultKeepMode = canKeepCurrent ? 'adjust' : 'lock';
     const defaultMinTotal = Math.min(24, written + (canKeepCurrent ? 2 : 1));
@@ -4829,9 +4842,10 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
             </select>
         </label>
         ${canSyncMain ? `<label class="sd-dialog-check sd-extend-sync-wrap">
-            <input type="checkbox" data-field="syncMain" checked>
-            <span>同步更新当前「主线」里还没演完的拍（保留已演的前 ${playedBeats} 拍不动，只把第 ${playedBeats + 1}~${mainBeats.length} 拍收尾对齐新篇章）</span>
-        </label>` : ''}` : `<p class="sd-dialog-pin">🔒 <b>保留前 ${written} 章</b>（已完结的前 ${written} 章一字不动，从第 ${written + 1} 章起重新规划与扩充）</p>`}
+            <input type="checkbox" data-field="syncMain">
+            <span class="sd-extend-sync-label"></span>
+        </label>
+        <p class="sd-note sd-extend-sync-note" hidden></p>` : ''}` : `<p class="sd-dialog-pin">🔒 <b>保留前 ${written} 章</b>（已完结的前 ${written} 章一字不动，从第 ${written + 1} 章起重新规划与扩充）</p>`}
         <label class="sd-dialog-field">
             <span>调整后整部共几章（当前共 ${currentTotal} 章，支持 ${defaultMinTotal}~24 章）</span>
             <div class="sd-row">
@@ -4887,6 +4901,8 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         const keepModeSelect = body.querySelector('[data-field="keepMode"]');
         const syncWrap = body.querySelector('.sd-extend-sync-wrap');
         const syncCheckbox = body.querySelector('[data-field="syncMain"]');
+        const syncLabel = body.querySelector('.sd-extend-sync-label');
+        const syncNote = body.querySelector('.sd-extend-sync-note');
         const totalInput = body.querySelector('[data-field="total"]');
         const deltaNote = body.querySelector('.sd-extend-delta');
         const syncExtendHints = () => {
@@ -4894,8 +4910,23 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
             const k = km === 'lock' && canKeepCurrent ? Math.min(currentTotal, written + 1) : written;
             const minTotal = Math.min(24, km === 'adjust' ? written + 2 : k + 1);
             if (syncWrap) {
-                syncWrap.hidden = km === 'lock';
-                if (syncCheckbox && km === 'lock') syncCheckbox.checked = false;
+                const allowSync = km === 'unlock' ? canSyncMain : (km === 'adjust' && canSyncTailOnly);
+                syncWrap.hidden = !allowSync;
+                if (syncCheckbox && !allowSync) syncCheckbox.checked = false;
+                if (syncLabel) {
+                    syncLabel.textContent = km === 'adjust'
+                        ? `同时只微调当前「主线」后面的未演拍（默认不改；勾选后保留已演及正在演的第 1~${curBeat} 拍不动，仅调整第 ${curBeat + 1}~${mainBeats.length} 拍收尾对齐新篇章）`
+                        : (playedBeats > 0
+                            ? `同时按新篇章重排当前「主线」未演完的拍（默认不改；勾选后保留已演完的前 ${playedBeats} 拍，重排第 ${playedBeats + 1}~${mainBeats.length} 拍）`
+                            : `同时按新篇章整章重排当前「主线」（默认不改；当前第 1 拍尚未演完，勾选后将按新篇章重写第 1~${mainBeats.length} 拍）`);
+                }
+            }
+            if (syncNote) {
+                const showLastBeatNote = km === 'adjust' && canSyncMain && !canSyncTailOnly;
+                syncNote.hidden = !showLastBeatNote;
+                if (showLastBeatNote) {
+                    syncNote.textContent = `🔒 当前「主线」正在演最后一拍（第 ${curBeat}/${mainBeats.length} 拍），不会改动正在演的这一拍；若要重写请去「主线」页手动调整。`;
+                }
             }
             if (totalInput) {
                 totalInput.min = String(minTotal);
@@ -4974,17 +5005,32 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         const beatsNow = beatsOf(mainNow);
         const curBeatNow = currentBeat(mainNow);
         if (!beatsNow.length || curBeatNow > beatsNow.length) return;
+        // ★ 0.70.3：「微调当前章收尾衔接」只调整正在演那一拍**之后**的未演拍（第 curBeatNow+1 拍起），
+        //   绝不改动已演完或当前正在演的 `▶ 第 curBeatNow 拍`（及其细分），也绝不把指针推跳或整章重置。
+        if (adjustCurrent && curBeatNow >= beatsNow.length) return;
         const playedNow = Math.max(0, curBeatNow - 1);
+        const keepBeats = adjustCurrent ? curBeatNow : playedNow;
         const updatedChapters = epicChapters(epicOf(rootOf()));
         const curChapPlan = updatedChapters[written] || '';
         const nextChapPlan = updatedChapters[written + 1] || '';
         const syncHint = [
-            '篇章刚刚完成「重排后续 / 扩充加章」，并已调整本章收尾与后续章节衔接。',
+            adjustCurrent
+                ? '篇章刚刚完成「重排后续 / 扩充加章」，并已微调本章收尾与后续章节衔接。'
+                : '篇章刚刚完成「重排后续 / 扩充加章」，并已重新规划当前章。',
             curChapPlan ? `当前这一章更新后的规划：${curChapPlan}` : '',
             nextChapPlan ? `下一章的规划（本章收尾须自然引出它，不可提前写成大结局）：${nextChapPlan}` : '',
-            `请严格保留已演的前 ${playedNow} 拍事实不动，仅重排剩余未演的拍，使后半段与收尾顺畅接住下一章。`,
+            adjustCurrent
+                ? `请严格保留前 ${keepBeats} 拍（含已演完及当前正在演的第 ${curBeatNow} 拍）不动，仅从第 ${keepBeats + 1} 拍起重写后续收尾拍，使结尾顺畅接住下一章。`
+                : `请严格保留已演的前 ${keepBeats} 拍事实不动，仅重排剩余未演的拍，使后半段与收尾顺畅接住下一章。`,
         ].filter(Boolean).join('\n');
-        await generateChapter({ quiet: false, regenerate: true, force: true, keep: playedNow, userText: syncHint });
+        await generateChapter({
+            quiet: false,
+            regenerate: true,
+            force: true,
+            keep: keepBeats,
+            ...(adjustCurrent ? { preserveCurrent: true } : {}),
+            userText: syncHint,
+        });
     })();
     return true;
 }
@@ -5456,16 +5502,18 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
 /**
  * 生成新的一章主线（面板按钮 / 自动开章 / 重排剩余拍共用）。keep>0 时保留前 keep 拍不动。
  */
-async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, critique = '', onBlocked = null } = {}) {
+async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null } = {}) {
     // ★ 先把 keep 归一成**明确的数字**，后面所有判断与落盘都用它。
     //   undefined = 自动：保住这一章已经演过的拍，新拍接在后面（默认行为，防「重生成把进度打回第 1 拍」）；
     //   0 / restart: true = 整章重来；
     //   >0 = 强制保留前 N 拍。
     let openingNextAfterFinished = false;
     let finishedMainSnapshot = null;
+    let currentBeatCount = 0;
     {
         const current = mainState();
         const currentBeats = beatsOf(current);
+        currentBeatCount = currentBeats.length;
         const currentFinished = isMainChapterFinished(current);
         const playedNow = Math.max(0, Math.min(currentBeats.length, currentBeat(current) - 1));
         // ★ 0.70.2：当前主线章已经演完（拍全推完 / 已收尾），且本次是「开下一章」而非「重排当前章」：
@@ -5480,6 +5528,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
             ? 0
             : (keep === undefined || keep === null ? playedNow : Math.max(0, Math.round(toNumber(keep, 0))));
     }
+    const preserveActive = Boolean(preserveCurrent && keep > 0 && !restart);
     if (!mvu()?.replaceMvuData && !mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -5498,17 +5547,18 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     if (quiet) toast('正在请故事神谕设计下一章…');
     // 身份钉：神谕调用可能跨几十秒，期间用户可能切了聊天。为 A 聊天设计的章绝不能写进 B 聊天。
     const origin = chatKey();
+    const partialTarget = preserveActive ? Math.max(currentBeatCount, settings().beatTarget) : settings().beatTarget;
     try {
         const raw = await askOracle({
             task: 'chapter',
             regenerate,
             rejected,
             keep,
-            remaining: keep > 0 ? remainingBeatBudget(keep, settings().beatTarget) : 0,
+            remaining: keep > 0 ? remainingBeatBudget(keep, partialTarget) : 0,
             quiet,
             userText,
             // ★ 朱批只影响这一次重生成（不进钉住、不落盘）。
-            taskOpts: { critique, regenerate, keep },
+            taskOpts: { critique, regenerate, keep, ...(preserveActive ? { preserveCurrent: true } : {}) },
         });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
@@ -5539,7 +5589,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
             }
         }
         clearFailed(key);
-        await applyChapter(chapter, { quiet: false, keep });
+        await applyChapter(chapter, { quiet: false, keep, preserveCurrent: preserveActive });
         return true;
     } catch (error) {
         console.debug('[故事导演] 生成主线失败', error);

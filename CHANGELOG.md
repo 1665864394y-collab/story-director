@@ -1,5 +1,14 @@
 # 更新记录
 
+## 0.70.3（自用分支）
+
+- 修复「重排后续 / 扩充加章」联动同步当前主线节拍时误把正在玩的拍重写 / 重置的问题：
+  - **改为默认不自动重写当前主线节拍**：`openEpicDialog` 中的 `syncMain` 复选框默认不勾选，仅更新「篇章」本身（包括推荐项仅微调篇章章表里的收尾衔接）；需要同步改主线后续拍时由用户手动勾选。
+  - **「微调当前章收尾衔接」绝对保护已演完与正在演的拍**：
+    - `generateChapter`、`applyChapter`、`buildChapterSystemPrompt` 与 `focusedStateBlock` 新增 `preserveCurrent` 模式：当在 `adjust` 模式下手动勾选同步主线时，固定传入 `keep: curBeatNow` 且 `preserveCurrent: true`，原样保留第 `1..curBeatNow` 拍（包含已演完拍与当前正在演的 `▶` 那一拍及其细分），仅从第 `curBeatNow + 1` 拍起调整结尾拍，且 `当前拍` / `focusBeat` 指针继续停在 `curBeatNow` 不跳拍。
+    - 若当前主线已经演到最后一拍（`curBeat >= mainBeats.length`），`adjust` 模式不再提供/触发会覆写正在演最后一拍的同步动作，改提示需要时去「主线」页手动重排。
+  - 版本号同步升至 `0.70.3`；`tests/epic-progress.test.js` 增补 2 条回归测试。
+
 ## 0.70.2（自用分支）
 
 - 修复「主线拍推完后直接开启下一章 / 进间章时，篇章进度（`更新到第几章`）不自动推进、新章仍沿用旧拍或旧章号」的问题，并新增篇章进度手动推进 / 回退兜底按钮：

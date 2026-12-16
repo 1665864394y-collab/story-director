@@ -289,3 +289,67 @@ test('manualAdvanceEpicChapter and manualRewindEpicChapter clamp boundaries and 
     assert.equal(f.run("settings().story.史诗['更新到第几章']"), 0);
     assert.equal(await f.run('manualRewindEpicChapter()'), false, '已退到 0 章后不可再退');
 });
+
+test('preserveCurrent keeps active playing beat, its subdiv, and beat cursor intact when syncing tail beats', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 3});
+    f.run("settings().beatTarget = 4;");
+    f.run(`settings().story.主线 = {
+        ...emptyMain(),
+        标题: '第四章·暗潮',
+        章目标: '查明幕后手笔',
+        拍: ['一·入城', '二·正在演的茶楼试探', '三·旧尾拍A', '四·旧尾拍B'],
+        剧情锚点: ['锚1', '锚2·茶楼拿到半句线索', '旧锚3', '旧锚4'],
+        当前拍: 2,
+        [SUBDIV_TABLE]: {
+            2: { [SD.title]: '茶楼细化', [SD.plan]: '慢慢试探', [SD.items]: ['落座', '试探掌柜'], [SD.current]: 2 },
+            3: { [SD.title]: '旧第三拍细化', [SD.plan]: '旧', [SD.items]: ['旧段'], [SD.current]: 1 },
+        },
+    };`);
+    let captured = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        captured = messages;
+        return `<StoryChapters>
+章标题: 第四章·暗潮
+篇章: 篇章A
+范围: 城南茶楼
+章目标: 查明幕后手笔
+拍:
+1. 三·新尾拍引出第五章
+2. 四·留下余波接续下一章
+剧情锚点:
+1. 锁定城西密库线索
+2. 余波未平引出第五章调查
+</StoryChapters>`;
+    };
+    const ok = await f.run("generateChapter({quiet:true,regenerate:true,force:true,keep:2,preserveCurrent:true,userText:'只改后续收尾'})");
+    assert.equal(ok, true);
+    assert.equal(f.run("settings().story.主线['当前拍']"), 2, '当前正在演的第 2 拍指针不能跳到第 3 拍');
+    assert.equal(f.run('settings().run.focusBeat'), 2);
+    assert.deepEqual(f.run("beatsOf(mainState())"), [
+        '一·入城',
+        '二·正在演的茶楼试探',
+        '三·新尾拍引出第五章',
+        '四·留下余波接续下一章',
+    ], '已演完第 1 拍和正在演的第 2 拍必须原样保留，仅重写第 3~4 拍');
+    assert.deepEqual(f.run("anchorsOf(mainState())"), [
+        '锚1',
+        '锚2·茶楼拿到半句线索',
+        '锁定城西密库线索',
+        '余波未平引出第五章调查',
+    ]);
+    assert.ok(f.run("subdivTable(mainState())[2]"), '正在演的第 2 拍细分不能被清掉');
+    assert.equal(f.run("subdivTable(mainState())[2].current"), 2);
+    assert.equal(f.run("subdivTable(mainState())[3]"), undefined, '被重写的第 3 拍旧细分应清理');
+    assert.ok(captured[0].content.includes('局部重排（保留已演及当前拍，仅微调后续收尾）'));
+    assert.ok(captured[1].content.includes('含当前正在演的第 2 拍全部保留不动'));
+});
+
+test('extend dialog syncMain checkbox is opt-in (unchecked by default) and respects active beat', () => {
+    const start = source.indexOf('async function openEpicDialog(');
+    const end = source.indexOf('\nasync function openChapterDialog(', start);
+    const fnSource = source.slice(start, end);
+    assert.ok(fnSource.includes('data-field="syncMain"'));
+    assert.ok(!fnSource.includes('data-field="syncMain" checked'), '扩充加章不应默认勾选自动重写当前主线节拍');
+    assert.ok(fnSource.includes('preserveCurrent: true'), '微调模式下同步主线尾部时必须传入 preserveCurrent 保护正在演的一拍');
+});
