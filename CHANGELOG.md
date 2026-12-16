@@ -1,5 +1,13 @@
 # 更新记录
 
+## 0.70.0（自用分支）
+
+- 新增篇章功能「重排后续 / 扩充加章」（`mode: 'extend'`），保留「按现在的情况重新校准」（`evolve`）用于剧情走偏校准：
+  - 「篇章」页新增 `重排后续 / 扩充加章` 按钮，打开专属弹窗：可选择只保留已完结章或连同当前正在演的一章一并锁定，并可设置调整后的整部总章数（默认 `+1 章`，支持快捷 `+1 章 / +2 章 / 原章数` 及 `1~24` 章），不改动全局默认 `chaptersPerEpic` 设定。
+  - `buildEpicSystemPrompt` 与 `buildUserPrompt` 新增 `extend` 协调分支：锁定前 K 章原样照抄，把未演章节与新增章节打通重排，明确协调「大高潮」章号（未演到则后移蓄势并重标章号，已演过/正在演则衔接余波深化或二段高潮）及「起承转合 / 篇章概述 / 伏笔章号 / 既成事实」同步。
+  - `generateEpic`、`configuredSystemPrompt`、`askOracle`、`focusedStateBlock`、`applyEpic` 与 `prompt-worldbook.js` 同步支持 `keepChapters` 与 `targetChapters`：落盘前按 `keepChapters` 强钉前 K 章不动、保持原有 `标题` 与已写进度不变，并在历史记录中记为 `extend`（重排扩充前的版本）。
+  - `tests/epic-progress.test.js` 增补 4 条回归测试。
+
 ## 0.69.0（自用分支）
 
 - 修复「设 6 拍常只生成 4 拍」与「生成主线 / 细化节拍不听用户要求与朱批」两类问题：

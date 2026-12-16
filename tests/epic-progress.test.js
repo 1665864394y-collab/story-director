@@ -103,3 +103,77 @@ test('defining a new epic does start over from chapter one', async () => {
     assert.equal(f.run("settings().story.史诗['更新到第几章']"), 0, '换新的一部才是真的从第 1 章开始');
     assert.deepEqual(f.run("epicChapters(epicOf(rootOf()))"), ['新章一', '新章二', '新章三', '新章四']);
 });
+
+test('extending an epic keeps locked chapters verbatim, expands total chapters, and preserves progress & global setting', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 2});
+    f.run('settings().chaptersPerEpic=4;');
+    let captured = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        captured = messages;
+        return `<StoryEpic>
+标题: 被模型乱改的标题
+篇章: 扩展后的篇章概述。
+章内容:
+1. 被模型改写的第一章
+2. 被模型改写的第二章
+3. 被模型改写的第三章
+4. 顺延后的大高潮
+5. 新增的余波与归宿
+大高潮: 第 4 章 · 顺延后的大高潮
+伏笔: 旧名单；新加的伏笔
+既成事实: 名额被换过一次
+</StoryEpic>`;
+    };
+    const ok = await f.run("generateEpic({quiet:true,force:true,mode:'extend',entry:2,targetChapters:5,keepChapters:3})");
+    assert.equal(ok, true);
+    assert.equal(f.run("settings().story.史诗['标题']"), '篇章A', '同一部重排扩充不能换标题');
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2, '已写进度必须停在 2');
+    assert.deepEqual(f.run("epicChapters(epicOf(rootOf()))"), ['章一', '章二', '章三', '顺延后的大高潮', '新增的余波与归宿'],
+        '选择保留前 3 章时，1~3 章必须一字不动钉回，第 4~5 章采用新规划');
+    assert.equal(f.run('settings().chaptersPerEpic'), 4, '单次扩充不应永久改写全局默认章数');
+    assert.equal(f.run("settings().run.epicHistory.at(-1).why"), 'extend');
+    assert.ok(captured[0].content.includes('重排并扩充第 4~5 章（现共 5 章）'));
+    assert.ok(captured[0].content.includes('保留已锁定章节不变，重排并扩充这一部篇章的后续章节'));
+    assert.ok(captured[0].content.includes('"chaptersPerEpic":5'));
+    assert.ok(captured[1].content.includes('按新目标共 5 章统筹重排第 4 章起的所有后续章节'));
+});
+
+test('extending a finished 4/4 epic adds a new chapter and reopens epicFinished', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 4});
+    f.run("settings().run.retiredEpics=[{title:'篇章A',chapters:['章一','章二','章三','章四'],why:'finished'}];");
+    assert.equal(f.run('epicFinished(epicOf(rootOf()))'), true);
+    f.c.window.StoryOracleAPI.run = async () => block(['改一', '改二', '改三', '改四', '新加第五章·余波清算']);
+    const ok = await f.run("generateEpic({quiet:true,force:true,mode:'extend',entry:4,targetChapters:5,keepChapters:4})");
+    assert.equal(ok, true);
+    assert.deepEqual(f.run("epicChapters(epicOf(rootOf()))"), ['章一', '章二', '章三', '章四', '新加第五章·余波清算']);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 4);
+    assert.equal(f.run('epicFinished(epicOf(rootOf()))'), false, '扩充加章后不再视为已完结');
+    assert.equal(f.run('epicIsArchived(epicOf(rootOf()))'), false, '章表变化后不再命中旧归档拦截');
+});
+
+test('extend prompt coordinates climax placement and preserves fixed <StoryEpic> contract', async () => {
+    const { directorFixture } = await import('./prompt-fixture.js');
+    const { configureDesignPrompt, splitDesignPrompt } = await import('../prompt-worldbook.js');
+    const f = directorFixture();
+    Object.assign(f.root[model.NS][model.EPIC], {
+        [model.EP.title]: '旧画册',
+        [model.EP.line]: '在名额与初心之间抉择',
+        [model.EP.chapters]: ['起：画室争执', '承：名单被换', '转：决赛风波', '合：各自归位'],
+        [model.EP.climax]: '第 3 章 · 决赛风波',
+        [model.EP.chapter]: 2,
+    });
+    const raw = f.build('buildEpicSystemPrompt', { mode: 'extend', targetChapters: 5, keepChapters: 2 });
+    assert.ok(raw.includes('已锁定前 2 章；本次将整部调整为 **共 5 章**'));
+    assert.ok(raw.includes('🔒 第 1 章：起：画室争执'));
+    assert.ok(raw.includes('🔒 第 2 章：承：名单被换'));
+    assert.ok(raw.includes('✎ 第 3 章：转：决赛风波'));
+    assert.ok(raw.includes('原定大高潮：第 3 章 · 决赛风波'));
+    assert.ok(raw.includes('优先协调「大高潮」的位置'));
+    assert.ok(raw.includes('章内容: 共 5 条编号条目'));
+
+    const configured = configureDesignPrompt(raw, f.sections, { epicMode: 'extend', chaptersPerEpic: 5, keepChapters: 2, targetChapters: 5 });
+    assert.ok(configured.includes('保留已锁定章节不变，重排并扩充这一部篇章的后续章节'));
+    assert.ok(configured.endsWith(splitDesignPrompt(raw).format));
+});

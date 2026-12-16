@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.69.0';
+const VERSION = '0.70.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -1260,7 +1260,7 @@ function chaptersPerEpic() {
 
 /** 采用一份篇章。 */
 /** 采用一份篇章。`entry` 传数字才会改「这一册写到第几章」（null = 不动，校准走这条）。 */
-async function applyEpic(epic, { live = null, quiet = false, entry = null, keepProgress = null, mode = 'establish' } = {}) {
+async function applyEpic(epic, { live = null, quiet = false, entry = null, keepProgress = null, keepCount = null, mode = 'establish' } = {}) {
     const fields = { ...epic };
     if (entry !== null && entry !== undefined) fields[EP.chapter] = Math.max(0, Math.round(Number(entry) || 0));
     else if (keepProgress !== null && keepProgress !== undefined) fields[EP.chapter] = Math.max(0, Math.round(Number(keepProgress) || 0));
@@ -1292,11 +1292,14 @@ async function applyEpic(epic, { live = null, quiet = false, entry = null, keepP
         // ⚠ 提示里**不许带大高潮**（用户提的：那是剧透）。想知道/想改就去「篇章」页点开看。
         // ★ 0.61.1：三种任务的口气要分清 —— 校准/检查**都不是从第 1 章重来**，提示里得把这句说白，
         //   否则用户会以为「校准完进度又回到第一章」。
+        const keptNow = Math.max(writtenNow, Math.round(Number(keepCount ?? writtenNow) || 0));
         toast(mode === 'establish'
             ? `篇章已定：《${title}》（共 ${total} 章）—— 从第 1 章开始。`
             : (mode === 'audit'
                 ? `篇章检查完毕：《${title}》（共 ${total} 章，仍在第 ${writtenNow + 1} 章）。`
-                : `篇章《${title}》已重新校准（共 ${total} 章，已写 ${writtenNow} 章不变）。`), 'success');
+                : (mode === 'extend'
+                    ? `篇章《${title}》已重排扩充（保留前 ${keptNow} 章不动，现共 ${total} 章，已写 ${writtenNow} 章进度不变）。`
+                    : `篇章《${title}》已重新校准（共 ${total} 章，已写 ${writtenNow} 章不变）。`)), 'success');
     }
     return true;
 }
@@ -2351,7 +2354,7 @@ function cleanupStatusEchoInChat({ notify = true } = {}) {
  *   · `chapter`：只给**当前这一章**（含聚焦到哪一拍、这一章要埋的伏笔）+ 章节史压缩成「章名（目标）」一行；
  *   · 其它（篇章 / 支线 / 插曲 / 间章）：保持原来的口袋，但同样把章节史压成一行。
  */
-function focusedStateBlock(task, { replacingEpic = false, regenerate = false, keep = 0 } = {}) {
+function focusedStateBlock(task, { replacingEpic = false, regenerate = false, keep = 0, epicMode = '' } = {}) {
     const s = settings();
     const root = rootOf();
     const lines = [];
@@ -2373,7 +2376,7 @@ function focusedStateBlock(task, { replacingEpic = false, regenerate = false, ke
         //   「归档」的判据是它已经在上一部名单里（演完了就会被记进去，见 archiveFinishedEpic）。
         //   这里只留一句极短的交代 —— 足够让模型知道「上一部收场了、正在定新的一部」，
         //   而不是继续拿那张章表往下推。想避开旧剧情的重复，由 antiRepeatBlock 负责。
-        if (!replacingEpic && epicIsArchived(epic)) {
+        if (!replacingEpic && epicMode !== 'extend' && epicIsArchived(epic)) {
             lines.push(`【篇章】上一部${title ? `《${title}》` : ''}已经**演义完了**（章表已写满）—— 不要照它的章表继续排。`);
             if (ledger) lines.push(`既成事实：${ledger}`);
             lines.push('');
@@ -2931,7 +2934,7 @@ function openEpicHistory() {
     const s = settings();
     const list = Array.isArray(s.run.epicHistory) ? s.run.epicHistory : [];
     if (!list.length) { toast('还没有历史版本 —— 下次重新校准 / 换一部 / 手改保存时会自动留一份。', 'info'); return; }
-    const WHY = { evolve: '重新校准前的版本', audit: '篇章检查前的版本', establish: '换一部之前的版本', manual: '手改保存前的版本', restore: '被恢复覆盖的版本' };
+    const WHY = { evolve: '重新校准前的版本', extend: '重排扩充前的版本', audit: '篇章检查前的版本', establish: '换一部之前的版本', manual: '手改保存前的版本', restore: '被恢复覆盖的版本' };
     const rows = list.slice().reverse().map((item) => {
         const chapters = Array.isArray(item[EP.chapters]) ? item[EP.chapters] : [];
         const written = Math.round(toNumber(item[EP.chapter], 0));
@@ -3495,12 +3498,23 @@ function buildInterludeChapterSystemPrompt({ rejected = null, count = 0 } = {}) 
  *   · 主角是他 —— 大势压在他与他身边的人事上；
  *   · 但不替他行动 —— 篇章写的是世界会怎么压过来，不是他会怎么做。
  */
-function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', chapter = 0 } = {}) {
+function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', chapter = 0, targetChapters = 0, keepChapters = null } = {}) {
     const root = rootOf();
     const main = mainOf(root);
+    const epic = epicOf(root);
+    const existingChapters = epicChapters(epic);
+    const existingTotal = existingChapters.length;
+    const written = epicChapter(epic);
+    const isExtend = mode === 'extend';
+    const keep = isExtend
+        ? Math.max(0, Math.min(existingTotal, Math.round(toNumber(keepChapters, written))))
+        : written;
+    const perEpic = isExtend
+        ? Math.max(Math.max(1, keep + (existingTotal > 0 ? 1 : 0)), Math.min(24, Math.round(toNumber(targetChapters, existingTotal + 1))))
+        : chaptersPerEpic();
+    const remainingCount = Math.max(0, perEpic - keep);
     const history = completedMainTitles(root);
     const last = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
-    const perEpic = chaptersPerEpic();
     // 二、关系阶段校准与单部步幅锁 —— establish 与 evolve 共用（audit 是"检查默认不动"，不需要）
     const paceLines = [
         '===== 二、关系阶段校准与单部步幅锁（不跳级，也不倒退） =====',
@@ -3532,7 +3546,9 @@ function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', c
             : (mode === 'audit'
                 ? '你的唯一任务：**检查这一部篇章还成不成立** —— 一章刚刚演完，{{user}} 未必按剧本走（可能早就偏离、甚至反着来）。'
                     + '你要判断的是：**往后还没写的那几章，在「已经发生的这些事」之后还走得通吗？**'
-                : '你的唯一任务：**按 {{user}} 实际做了什么，重新校准这一部篇章**（只改**还没写**的那几章）。他不是按剧本走的，你要跟着他改。'),
+                : (isExtend
+                    ? `你的唯一任务：在**完整保留前 ${keep} 章**（已发生/已锁定，一字不动）的基础上，将这一部篇章**重新规划并调整为共 ${perEpic} 章**（聚焦统筹重排第 ${keep + 1}~${perEpic} 章，共 ${remainingCount} 章）。还是同一部，标题不要改。`
+                    : '你的唯一任务：**按 {{user}} 实际做了什么，重新校准这一部篇章**（只改**还没写**的那几章）。他不是按剧本走的，你要跟着他改。')),
         '',
         '【规则优先级】',
         '1. 用户在本插件里明确提出的要求与朱批（最高优先）',
@@ -3566,6 +3582,31 @@ function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', c
             '　· ⚠ 常见病：{{user}} **已经明确**不按原计划走了，可后面的章还写着「靠他出手才成事」—— 这种才必须改'
                 + '（他**只是还没走到**那一步不算，那是还没演）。',
             '',
+        );
+    } else if (isExtend) {
+        const oldClimax = epicClimax(epic);
+        const delta = perEpic - existingTotal;
+        lines.push(
+            '===== 一、重排后续与扩充加章的协调原则（核心）=====',
+            `⚠ **还是同一部，标题不要改**：当前共 ${existingTotal} 章、已锁定前 ${keep} 章；本次将整部调整为 **共 ${perEpic} 章**（${delta > 0 ? `新增 ${delta} 章` : delta < 0 ? `精简 ${-delta} 章` : '总章数不变'}，从第 ${keep + 1} 章起重新规划剩余的 ${remainingCount} 章）。`,
+            ...(existingTotal ? [
+                '现有章表对照（🔒 = 已锁定必须原样照抄；✎ = 原计划后续章，供统筹重排参考）：',
+                ...existingChapters.map((text, i) => `　${i + 1 <= keep ? '🔒' : '✎'} 第 ${i + 1} 章：${text}`),
+            ] : []),
+            ...(oldClimax ? [`原定大高潮：${oldClimax}`] : []),
+            '',
+            '**扩充加章怎么协调「每一章的规划」与「高潮落点」（必读）**：',
+            `1. **前 ${keep} 章原样照抄，第 ${keep + 1}~${perEpic} 章打通重排**：`,
+            `   - 绝不能只把原剩余章原封不动抄一遍、再往末尾硬贴一条水章；必须把「原有未演内容 + 本次新加内容/用户要求」打通，重新分配第 ${keep + 1}~${perEpic} 章各自承担的阶段职责、舞台与矛盾，保证相邻两章不重复同一形状。`,
+            '2. **优先协调「大高潮」的位置，严禁高潮错位或倒流**：',
+            `   - **情况 A（原大高潮尚未在锁定的前 ${keep} 章里发生）**：绝不把高潮硬挤进重排后的第一条（第 ${keep + 1} 章）草草甩出！若总章数增加了，优先把新增章节安排成**高潮前的蓄势、线索深挖、关系拉扯或局部交锋**，把「大高潮」顺延并重标到更靠后的合适章号（通常倒数第 2 章；仅剩 1 章时则落在该章），并在高潮后尽量留出收束余波与阶段归宿（除非用户另有指定）。`,
+            `   - **情况 B（原大高潮已经落在锁定的前 ${keep} 章里，即高潮已经演过或正在演）**：绝不推翻已锁定章节，也不强行凭空捏造脱离前文的廉价二次灾难。请按用户要求二选一：若用户想在高潮后把余韵、代价清算、伏笔收拢与关系落地写足，就把第 ${keep + 1}~${perEpic} 章排成有推进力的**余波深化与阶段归宿**；若用户明确想把冲突再推高一层，则把第 ${keep + 1}~${perEpic} 章排成递进后的**二段真高潮与收束**，并在「大高潮」字段同步更新。`,
+            '3. **四项字段必须随新章数联动更新**：',
+            `   - **篇章（概述）**：可顺势补充扩充后的阶段主轴；**章内容**：必须输出完整的 1~${perEpic} 条（前 ${keep} 条与原🔒内容完全一致）；`,
+            '   - **大高潮**：章号必须与重排后的章表严格对应；**伏笔**：原定在后章兑现的伏笔需顺延对齐新章号，并可为新加章节补出同源伏笔；',
+            '   - **既成事实**：纳入前已发生且不可撤销的事实，关系阶段仍按当前真实进度校准。',
+            '',
+            ...paceLines,
         );
     } else {
         lines.push(
@@ -3618,6 +3659,18 @@ function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', c
         if (last) lines.push(`当前正在演的章：「${last}」——这一部新篇章从它之后（或以它为开场）顺势接续。`);
         if (chapter > 0) lines.push(`这部篇章从**接下来那一章**开始排：**这一次就把 ${perEpic} 章一次排满**（不是只排下一章），第 1 条是马上要发生的事。`);
         lines.push(`请先对齐「近期对话」最后一幕的时空、在场人物、未完约定与真实关系阶段，再排满 ${perEpic} 章。`);
+    } else if (isExtend) {
+        lines.push(`本次是**保留前 ${keep} 章不变、重排并扩充第 ${keep + 1}~${perEpic} 章（现共 ${perEpic} 章）**：`);
+        if (last) lines.push(`当前/最近一章：「${last}」`);
+        if (history.length) lines.push(`已走过的章：${history.join(' → ')}`);
+        const chapterGoals = completedChapterGoals(rootOf());
+        if (chapterGoals.length) lines.push(`已完结各章实际达成的目标（不可撤销的事实基石）：${chapterGoals.join('；')}`);
+        lines.push(
+            '',
+            '执行硬要求：',
+            `- 第 1~${keep} 章必须**一字不改**原样保留；`,
+            `- 第 ${keep + 1}~${perEpic} 章共计 ${remainingCount} 章，要**紧紧承接第 ${keep} 章与近期对话的真实处境**，按用户要求与朱批重新统筹，并输出完整的 ${perEpic} 条章内容。`,
+        );
     } else {
         // `audit`（章末检查）与 `evolve`（重新校准）共用这段事实交代 —— 两者都要看「实际走过的路」。
         lines.push(mode === 'audit'
@@ -3789,7 +3842,9 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
         side: '请按上面的格式输出一个 <StoryInterlude> 区块。',
         // ★ 0.51.0：一拍细化成几格；0.69.0：强化用户要求与朱批最高优先
         subdiv: '请先逐条核对上方的「用户要求 / 倾向」与「朱批」（最高优先；若与上一版展开或原拍默认写法冲突，一律照用户要求改），再按上面的格式输出一个 <StorySubBeats> 区块。',
-        epic: '请先落实上方的「用户要求 / 倾向」与「朱批」（最高优先），并对齐「近期对话最后一幕的现实处境」与「五阶关系真实阶段（严控单部只推 1 阶）」，再按上面的格式输出一个 <StoryEpic> 区块。',
+        epic: taskOpts.epicMode === 'extend'
+            ? `请先逐条落实上方的「用户要求 / 倾向」与「朱批」（最高优先），严格保持已锁定的前 ${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0)))} 章不变；按新目标共 ${Math.max(1, Math.round(toNumber(taskOpts.targetChapters, chaptersPerEpic())))} 章统筹重排第 ${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0))) + 1} 章起的所有后续章节（同步协调大高潮章号、起承转合节奏与伏笔兑现，并对齐近期对话现实处境与五阶关系真实阶段），再按上面的格式输出一个 <StoryEpic> 区块。`
+            : '请先落实上方的「用户要求 / 倾向」与「朱批」（最高优先），并对齐「近期对话最后一幕的现实处境」与「五阶关系真实阶段（严控单部只推 1 阶）」，再按上面的格式输出一个 <StoryEpic> 区块。',
     }[task] || '';
     if (tail) blocks.push(tail);
     return blocks.filter(Boolean).join('\n\n');
@@ -4176,8 +4231,11 @@ function modeSystemPrompt(userText) {
 function configuredSystemPrompt(builtin, options = {}) {
     const s = settings();
     const target = Math.max(BEAT_MIN, Math.min(BEAT_MAX, Math.round(toNumber(s.beatTarget, 4))));
+    const epicTotal = options.epicMode === 'extend' && options.targetChapters
+        ? Math.max(1, Math.min(24, Math.round(toNumber(options.targetChapters, chaptersPerEpic()))))
+        : chaptersPerEpic();
     return configureDesignPrompt(builtin, {}, { beatTarget: target, beatBudget: (options.keep > 0 && options.remaining > 0) ? Math.max(1, Math.min(target, Math.round(options.remaining))) : target,
-        interludeBeats: Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(s.interludeBeats, 3)))), chaptersPerEpic: chaptersPerEpic(),
+        interludeBeats: Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(s.interludeBeats, 3)))), chaptersPerEpic: epicTotal,
         intensity: (INTENSITIES[s.intensity] || INTENSITIES.normal).label, tone: toneDirective(s.tone), ...options });
 }
 
@@ -4197,7 +4255,12 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
                 // ★ 0.51.0：把某一拍拆成几格（写细一点）
                 : task === 'subdiv' ? buildSubdivSystemPrompt({ beat: taskOpts.beat, rejected })
                     : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))) }));
-    const system = configuredSystemPrompt(builtin, { task, regenerate, rejected, keep, remaining, epicMode: taskOpts.epicMode });
+    const system = configuredSystemPrompt(builtin, {
+        task, regenerate, rejected, keep, remaining,
+        epicMode: taskOpts.epicMode,
+        ...(taskOpts.targetChapters ? { targetChapters: taskOpts.targetChapters } : {}),
+        ...(taskOpts.keepChapters !== undefined && taskOpts.keepChapters !== null ? { keepChapters: taskOpts.keepChapters } : {}),
+    });
     if (!current()) return ORACLE_CANCELLED;
     lastRequestChars = String(system).length + String(user).length;
     // ★ 0.63.0：留一份原文给「👁 提示词」看（只放内存，最多 6 条）；
@@ -4646,29 +4709,70 @@ const CRITIQUE_HINT = '✍️ <b>朱批只批这一版</b>：想让某条要求�
 async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } = {}) {
     const s = settings();
     const rebuilding = mode === 'establish';
+    const extending = mode === 'extend';
     const currentTone = TONES[toneOf(s.tone)]?.label || '自动';
+
+    const epic = epicOf(rootOf());
+    const currentChapters = epicChapters(epic);
+    const currentTotal = currentChapters.length;
+    const written = Math.min(currentTotal, epicChapter(epic));
+    const mainBox = mainOf(rootOf());
+    const mainTitle = String(unwrap(mainBox[MAIN_TITLE]) ?? '').trim();
+    const mainLive = Boolean(mainTitle || beatsOf(mainBox).length) && !truthy(mainBox[MAIN_CLOSED]);
+    const canKeepCurrent = extending && mainLive && written < currentTotal;
+    const defaultKeep = canKeepCurrent && (currentBeat(mainBox) > 1 || written + 1 >= currentTotal)
+        ? written + 1
+        : written;
+    const defaultTotal = Math.min(24, Math.max(defaultKeep + 1, currentTotal + 1));
 
     const body = document.createElement('div');
     body.className = 'sd-epic-form';
     const pinnedEpic = String(s.run.epicPin || '').trim();
     // ★ 朱批只在「确实有上一版可批」时出现：没有旧章表时这一栏没有意义，
     //   空摆一栏反而让人以为非填不可。
-    const canCritique = epicStarted(epicOf(rootOf())) && epicChapterCount(epicOf(rootOf())) > 0;
+    const canCritique = epicStarted(epic) && currentTotal > 0;
+    const extendControls = extending ? `
+        ${canKeepCurrent ? `<label class="sd-dialog-field">
+            <span>保留前几章不动（只重排 / 扩充之后的章节）</span>
+            <select data-field="keep">
+                <option value="${written + 1}" ${defaultKeep === written + 1 ? 'selected' : ''}>保留前 ${written + 1} 章（含当前正在演的第 ${written + 1} 章${mainTitle ? `「${esc(mainTitle)}」` : ''}，从第 ${written + 2} 章起重写/加章）</option>
+                <option value="${written}" ${defaultKeep === written ? 'selected' : ''}>只保留已完结的前 ${written} 章（从第 ${written + 1} 章起重新规划并扩充）</option>
+            </select>
+        </label>` : `<p class="sd-dialog-pin">🔒 <b>保留前 ${written} 章</b>（已完结的前 ${written} 章一字不动，从第 ${written + 1} 章起重新规划与扩充）</p>`}
+        <label class="sd-dialog-field">
+            <span>调整后整部共几章（当前共 ${currentTotal} 章，支持 ${defaultKeep + 1}~24 章）</span>
+            <div class="sd-row">
+                <input data-field="total" type="number" min="${defaultKeep + 1}" max="24" step="1" value="${defaultTotal}">
+                ${currentTotal >= defaultKeep + 1 ? `<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal}">原 ${currentTotal} 章（只重排后续）</button>` : ''}
+                ${currentTotal + 1 <= 24 ? `<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal + 1}">+1 章（共 ${currentTotal + 1} 章）</button>` : ''}
+                ${currentTotal + 2 <= 24 ? `<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal + 2}">+2 章（共 ${currentTotal + 2} 章）</button>` : ''}
+            </div>
+            <span class="sd-note sd-extend-delta"></span>
+        </label>
+    ` : '';
     body.innerHTML = `
         <p class="sd-dialog-note">
-            <b>篇章 = 一部完整的大故事</b>（有自己的大高潮与终局），由若干「章」组成；
-            <b>每一章自己也是一个完整的小故事</b>，之后再交给主线细化成拍。<br>
-            所以神谕在这里要交的是：<b>在争什么 + 章表（每一章是什么）+ 大高潮落在哪一章</b>。
-            你只需要说清<b>你想要什么样的故事</b>，章节它会自己排。
+            ${extending
+                ? `<b>重排后续 / 扩充加章</b>：在<b>保留已发生章节一字不动</b>的前提下，对后面还没演完的章节打通重排，并可整体加章扩写。<br>
+                   模型会统筹协调<b>高潮落点、各章起承转合与伏笔章号</b>（不会只往结尾硬贴一章水账）。`
+                : `<b>篇章 = 一部完整的大故事</b>（有自己的大高潮与终局），由若干「章」组成；
+                   <b>每一章自己也是一个完整的小故事</b>，之后再交给主线细化成拍。<br>
+                   所以神谕在这里要交的是：<b>在争什么 + 章表（每一章是什么）+ 大高潮落在哪一章</b>。
+                   你只需要说清<b>你想要什么样的故事</b>，章节它会自己排。`}
         </p>
+        ${extendControls}
         ${pinnedEpic ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上，不会被重生成覆盖）：<br>${esc(pinnedEpic)}</p>` : ''}
         <label class="sd-dialog-field">
-            <span>你对这条篇章的要求 / 倾向<b>（留空 = 让它自己按角色卡与当前剧情判断）</b></span>
-            <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 我想要一条关于「旧账被人翻出来」的线，别搞世界危机&#10;· 主角身边的人至少有一个会背叛，但不要太早&#10;· 结局别是简单的胜利，留一点没解决的东西&#10;· 少写打斗，多写人情与试探">${esc(pinnedEpic)}</textarea>
+            <span>你对${extending ? '后续重排与加章' : '这条篇章'}的要求 / 倾向<b>（留空 = 让它自己按角色卡与当前剧情判断）</b></span>
+            <textarea data-field="ask" rows="5" placeholder="${extending
+                ? '例如：&#10;· 在高潮前多加一章铺垫，把试探与伏笔做足再进大高潮&#10;· 刚刚那章高潮还不够，再加一章写清余波、代价清算和人物态度变化&#10;· 后面多写人情拉扯，不要一笔带过直接结局'
+                : '例如：&#10;· 我想要一条关于「旧账被人翻出来」的线，别搞世界危机&#10;· 主角身边的人至少有一个会背叛，但不要太早&#10;· 结局别是简单的胜利，留一点没解决的东西&#10;· 少写打斗，多写人情与试探'}">${esc(pinnedEpic)}</textarea>
         </label>
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版章表<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
-            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一版几乎一样，只换了说法&#10;· 太像世界危机了，我要的是人情账&#10;· 大高潮落得太早，后面几章撑不住"></textarea>
+            <textarea data-field="critique" rows="3" placeholder="${extending
+                ? '例如：&#10;· 后半段太赶了，刚铺开就直接进高潮&#10;· 大高潮落完就草草结束，缺少余波与交代&#10;· 我要加的是中段缓冲与新冲突，不是把最后一章拆两半'
+                : '例如：&#10;· 跟上一版几乎一样，只换了说法&#10;· 太像世界危机了，我要的是人情账&#10;· 大高潮落得太早，后面几章撑不住'}"></textarea>
         </label>` : ''}
         <div class="sd-dialog-row">
             <label class="sd-dialog-field"><span>基调（这条线是什么型的故事）</span>
@@ -4677,19 +4781,54 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
                 </select>
             </label>
         </div>
-        <p class="sd-dialog-hint">当前基调：${esc(currentTone)}　·　${rebuilding ? '本次是<b>重新定篇章</b>（换一部，<b>进度从第 1 章开始</b>）' : '本次是<b>按现在的情况重新校准</b>（长线不丢，路线可改；<b>已经演过的章与进度都不动</b>）'}<br>
+        <p class="sd-dialog-hint">当前基调：${esc(currentTone)}　·　${rebuilding
+            ? '本次是<b>重新定篇章</b>（换一部，<b>进度从第 1 章开始</b>）'
+            : (extending
+                ? '本次是<b>重排后续 / 扩充加章</b>（同一部不换名，<b>已锁定章节与进度不变</b>）'
+                : '本次是<b>按现在的情况重新校准</b>（长线不丢，路线可改；<b>已经演过的章与进度都不动</b>）')}<br>
         ${pinHint('包括审查打回、自动换章')}<br>
         ${CRITIQUE_HINT}</p>
     `;
 
+    if (extending) {
+        const keepSelect = body.querySelector('[data-field="keep"]');
+        const totalInput = body.querySelector('[data-field="total"]');
+        const deltaNote = body.querySelector('.sd-extend-delta');
+        const syncExtendHints = () => {
+            const k = Math.max(written, Math.round(toNumber(keepSelect?.value, defaultKeep)));
+            const minTotal = Math.min(24, k + 1);
+            if (totalInput) {
+                totalInput.min = String(minTotal);
+                const curVal = Math.round(toNumber(totalInput.value, defaultTotal));
+                if (curVal < minTotal) totalInput.value = String(minTotal);
+                if (curVal > 24) totalInput.value = '24';
+            }
+            const t = Math.max(minTotal, Math.min(24, Math.round(toNumber(totalInput?.value, defaultTotal))));
+            const diff = t - currentTotal;
+            if (deltaNote) {
+                deltaNote.textContent = `保留第 1~${k} 章不动，重排第 ${k + 1}~${t} 章（共 ${t - k} 章；${diff > 0 ? `比原章表多 ${diff} 章` : diff < 0 ? `比原章表少 ${-diff} 章` : '总章数不变'}）。`;
+            }
+        };
+        keepSelect?.addEventListener('change', syncExtendHints);
+        totalInput?.addEventListener('input', syncExtendHints);
+        body.querySelectorAll('.sd-extend-preset').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                if (!totalInput) return;
+                totalInput.value = String(btn.dataset.total || defaultTotal);
+                syncExtendHints();
+            });
+        });
+        syncExtendHints();
+    }
+
     const picked = await storyDialog({
-        title: rebuilding ? '重新定篇章（换一部）' : '按现在的情况重新校准',
+        title: rebuilding ? '重新定篇章（换一部）' : (extending ? '重排后续 / 扩充加章' : '按现在的情况重新校准'),
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
-            { label: '留空，让它自己判断', result: { go: true, ask: '' } },
+            { label: '留空，让它自己判断', result: { go: true, blank: true, ask: '' }, ...(extending ? { emit: true } : {}) },
             ...(pinnedEpic ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
-            { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
+            { label: extending ? '按此重排 / 扩充（只这一次）' : '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
     });
@@ -4698,13 +4837,18 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     if (picked.clear) { clearPin('epic'); toast('已清掉钉住的篇章要求。', 'info'); render(); return false; }
     if (!picked.go) return false;
 
-    const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const ask = picked.blank ? '' : (String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim());
     // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
     const critique = String(picked.fields?.critique || '').trim();
+    const keepChapters = extending
+        ? Math.max(written, Math.min(currentTotal, Math.round(toNumber(picked.fields?.keep, defaultKeep))))
+        : null;
+    const targetChapters = extending
+        ? Math.max(Math.min(24, (keepChapters ?? written) + 1), Math.min(24, Math.round(toNumber(picked.fields?.total, defaultTotal))))
+        : 0;
     // 弹窗里改过基调就顺手存下来（提示词会按新基调重写）。
-    // ⚠ 只有「按这些要求生成 / 记住它」那条路才会带 fields；「留空」那条没有 —— 所以这里必须用 fields 判断，
-    //   不能直接拿 fields?.tone 去算：toneOf(undefined) 会兜底成 'auto'，那会把用户原有的基调悄悄改掉。
-    if (picked.fields) {
+    // ⚠ 只有带 fields 的按钮才会更新基调；字段回退默认不改动。
+    if (picked.fields && picked.fields.tone !== undefined) {
         const pickedTone = toneOf(picked.fields.tone);
         if (pickedTone !== toneOf(s.tone)) { s.tone = pickedTone; save(); }
     }
@@ -4716,7 +4860,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     }
 
     const userText = userAskText(ask, 'epic');
-    void generateEpic({ quiet: false, force: true, mode, entry, diverged, userText, critique: critiqueText(critique, 'epic') });
+    void generateEpic({ quiet: false, force: true, mode, entry, diverged, userText, critique: critiqueText(critique, 'epic'), targetChapters, keepChapters });
     return true;
 }
 
@@ -5046,30 +5190,49 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
  *     · `establish`（定一部**新的**）→ 进度**归零**，章表第 1 条就是"接下来马上要发生的事"；
  *     · `evolve`（按玩家实际做的校准）→ **进度不动**，只改还没写的那几章。
  */
-async function generateEpic({ quiet = true, userText = '', force = false, mode = 'establish', diverged = '', entry = 0, critique = '' } = {}) {
+async function generateEpic({ quiet = true, userText = '', force = false, mode = 'establish', diverged = '', entry = 0, critique = '', targetChapters = 0, keepChapters = null } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
     }
     const key = `epic:${chatKey()}`;
     if (!force && isBackingOff(key)) return false;
-    const generateToken = beginGenerate(mode === 'audit' ? '篇章检查' : '篇章', { quiet });
+    const generateToken = beginGenerate(mode === 'audit' ? '篇章检查' : (mode === 'extend' ? '重排扩充篇章' : '篇章'), { quiet });
     if (!generateToken) return false;
-    if (quiet) toast(mode === 'establish' ? '正在请故事神谕定下一部篇章（一部完整的大故事）…' : '正在按他实际做的事重新校准篇章…');
+    if (quiet) toast(mode === 'establish'
+        ? '正在请故事神谕定下一部篇章（一部完整的大故事）…'
+        : (mode === 'extend'
+            ? '正在保留已锁定章节、重排并扩充后续篇章…'
+            : '正在按他实际做的事重新校准篇章…'));
     const origin = chatKey();
-    // establish = 换新的一部 → 进度归零；evolve = 校准 → 不动进度
+    // establish = 换新的一部 → 进度归零；evolve / extend = 不动进度
     const progress = mode === 'establish' ? 0 : null;
     // 先保留旧篇章快照，成功采用新篇章后才淘汰；请求中的防重复由 taskOpts 临时提供。
     const outgoing = mode === 'establish' ? epicOf(rootOf()) : null;
+    const beforeEpicSnapshot = epicOf(rootOf());
+    const beforeWrittenSnapshot = epicChapter(beforeEpicSnapshot);
+    const beforeTotalSnapshot = epicChapterCount(beforeEpicSnapshot);
+    const resolvedKeep = mode === 'extend'
+        ? Math.max(beforeWrittenSnapshot, Math.min(beforeTotalSnapshot, Math.round(toNumber(keepChapters, beforeWrittenSnapshot))))
+        : null;
+    const resolvedTarget = mode === 'extend'
+        ? Math.max(Math.min(24, (resolvedKeep ?? beforeWrittenSnapshot) + (beforeTotalSnapshot > 0 ? 1 : 0)), Math.min(24, Math.round(toNumber(targetChapters, beforeTotalSnapshot + 1))))
+        : 0;
     try {
         const raw = await askOracle({
             task: 'epic',
-            taskOpts: { replacingEpic: mode === 'establish', critique, epicMode: mode },
+            taskOpts: {
+                replacingEpic: mode === 'establish',
+                critique,
+                epicMode: mode,
+                ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep } : {}),
+            },
             ephemeralSystem: buildEpicSystemPrompt({
                 mode,
                 diverged,
                 tone: toneDirective(settings().tone),
                 chapter: mode === 'establish' ? 0 : Math.max(0, Math.round(toNumber(entry, 0))),
+                ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep } : {}),
             }),
             quiet,
             userText,
@@ -5083,10 +5246,10 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
         }
         const blocks = parseBlocks(raw, 'StoryEpic');
         const epic = blocks.length ? epicFromBlock(blocks[blocks.length - 1], { chapter: progress }) : null;
-        // ★ 校准（evolve）与检查（audit）**都不许换名字**：这一部还叫这个名字 —— 已经写过的章挂在
+        // ★ 校准（evolve）、检查（audit）与重排扩充（extend）**都不许换名字**：这一部还叫这个名字 —— 已经写过的章挂在
         //   它下面，中途改名就是用户看到的「大纲自己变了」。要换名字只有两条路：
         //   ① 这一部写完了自动开新的一部（establish）；② 用户手动点「重新定篇章（换一部）」。
-        if (epic && (mode === 'evolve' || mode === 'audit')) {
+        if (epic && (mode === 'evolve' || mode === 'audit' || mode === 'extend')) {
             const keepTitle = String(unwrap(epicOf(rootOf())[EP.title]) ?? '').trim();
             if (keepTitle) epic[EP.title] = keepTitle;
         }
@@ -5100,23 +5263,23 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
             markFailed(key);
             return false;
         }
-        // ★ 0.61.1（用户报的）：校准 / 检查**绝不许动已经演过的章**，也不许把进度打回去。
-        //   以前只靠提示词里一句「已经写过的章一个字都不许动」——模型重排章表时照样能把前几章
-        //   换个说法重写、或者把整张表往前挪，于是用户看到「第一章内容还是老的，但进度回到第一章」。
-        //   现在落盘前按旧进度把前 N 章**原样钉回去**，进度也显式写回旧值。
+        // ★ 0.61.1 / 0.70.0：校准 / 检查 / 重排扩充**绝不许动已锁定章节**，也不许把进度打回去。
         const beforeEpic = epicOf(rootOf());
         const beforeWritten = epicChapter(beforeEpic);
         const beforeChapters = epicChapters(beforeEpic);
+        const lockTarget = mode === 'extend'
+            ? Math.max(beforeWritten, Math.round(toNumber(keepChapters, beforeWritten)))
+            : beforeWritten;
         let keptProgress = null;
         let restoredChapters = 0;
-        if (mode !== 'establish' && beforeWritten > 0 && beforeChapters.length) {
-            const pinnedCount = Math.min(beforeWritten, beforeChapters.length);
+        let pinnedCount = 0;
+        if (mode !== 'establish' && lockTarget > 0 && beforeChapters.length) {
+            pinnedCount = Math.min(lockTarget, beforeChapters.length);
             const incoming = epicChapters(epic).slice();
             for (let i = 0; i < pinnedCount; i += 1) {
                 if (incoming[i] !== beforeChapters[i]) { incoming[i] = beforeChapters[i]; restoredChapters += 1; }
             }
-            // 模型交的表太短（比已经演过的章还少）时，把旧表的后半段接回来，
-            // 否则「第 3 章」会凭空消失，而 已写 = 3 落在一张只有两章的榜上。
+            // 模型交的表太短（比锁定章节还少）时，把旧表补齐，避免已演或锁定章凭空消失
             if (incoming.length < pinnedCount) incoming.push(...beforeChapters.slice(incoming.length, pinnedCount));
             epic[EP.chapters] = incoming;
             keptProgress = Math.min(beforeWritten, Math.max(pinnedCount, incoming.length));
@@ -5142,9 +5305,9 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
             console.info(`[故事导演] 篇章检查结果：${changed ? '有调整' : '照旧'}${verdict ? `｜${verdict}` : ''}`);
         }
         if (restoredChapters) {
-            console.info(`[故事导演] 校准结果里改动了 ${restoredChapters} 条**已经演过**的章，已按原样钉回去（进度仍是第 ${beforeWritten} 章）。`);
+            console.info(`[故事导演] ${mode === 'extend' ? '重排扩充' : '校准'}结果里改动了 ${restoredChapters} 条已锁定章节，已按原样钉回去（进度仍是第 ${beforeWritten} 章）。`);
         }
-        await applyEpic(epic, { quiet: false, mode, entry: progress, keepProgress: keptProgress });
+        await applyEpic(epic, { quiet: false, mode, entry: progress, keepProgress: keptProgress, keepCount: pinnedCount });
         if (origin && chatKey() !== origin) return false;
         if (outgoing && epicStarted(outgoing)) {
             rememberRetiredEpic(outgoing, { why: epicFinished(outgoing) ? 'finished' : 'replaced' });
@@ -8447,7 +8610,8 @@ function renderEpicTab() {
         <div class="sd-card">
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-btn-primary sd-save-epic">保存篇章</button>
-                <button type="button" class="sd-btn sd-evolve-epic">按现在的情况重新校准</button>
+                <button type="button" class="sd-btn sd-extend-epic" title="保留前面已演（或当前正在演）的章不动，重排后续章节并可增加整章（自动协调高潮与起伏）">重排后续 / 扩充加章</button>
+                <button type="button" class="sd-btn sd-evolve-epic" title="剧情走偏时，按当前进度把还没写的几章重新校准回来（总章数不变）">按现在的情况重新校准</button>
                 <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
                 ${epicHistoryCount() ? `<button type="button" class="sd-btn sd-epic-undo" title="回到上一次被覆盖之前的那一版；当前这版会留进历史，随时能再切回来">↩ 回到上一版</button>` : ''}
                 <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
@@ -8471,6 +8635,9 @@ function renderEpicTab() {
         render();
     });
     host.querySelector('.sd-save-epic')?.addEventListener('click', () => { void saveEpicFromForm(); });
+    host.querySelector('.sd-extend-epic')?.addEventListener('click', () => {
+        void openEpicDialog({ mode: 'extend', entry: written });
+    });
     host.querySelector('.sd-evolve-epic')?.addEventListener('click', () => {
         void openEpicDialog({ mode: 'evolve', entry: written });
     });

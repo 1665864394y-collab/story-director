@@ -67,7 +67,9 @@ export function configureDesignPrompt(builtin,_sections={},parameters={}) {
     const runtime=Object.fromEntries(Object.entries(parameters).filter(([key])=>
         ['task','beatTarget','beatBudget','interludeBeats','chaptersPerEpic','keep','remaining','regenerate','rejected','epicMode'].includes(key)));
     const task=parts.key==='epic' ? parameters.epicMode==='audit' ? '检查这一部篇章还成不成立，保留已演章节'
-        : parameters.epicMode==='evolve' ? '校准篇章未演章节' : '设计篇章'
+        : parameters.epicMode==='evolve' ? '校准篇章未演章节'
+        : parameters.epicMode==='extend' ? '保留已锁定章节不变，重排并扩充这一部篇章的后续章节'
+        : '设计篇章'
         : {chapter:'设计或重排当前章节，已经演过的部分不许动；整章重设按程序指定范围执行',
             interlude_chapter:'设计间章',thread:'设计支线',interlude:'设计插曲'}[parts.key];
     const context=['本次任务：'+task,
