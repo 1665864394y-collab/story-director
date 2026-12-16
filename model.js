@@ -480,7 +480,7 @@ export const epicWritten = epicChapter;
  *   叙事者一眼看完整条长线的走向与结局，就会急着把剧情往前赶、伏笔还没铺就被兑现。
  *   这一节只是给人看的；叙事者那边只有「这一章」。
  */
-export function renderEpicSection(epic, { chapterCap = 12, banUserAction = true } = {}) {
+export function renderEpicSection(epic, { chapterCap = 24, banUserAction = true } = {}) {
   const lines = [];
   if (!epicStarted(epic)) return { lines, started: false };
   const title = String(unwrap(epic[EP.title]) ?? '').trim();
@@ -498,7 +498,7 @@ export function renderEpicSection(epic, { chapterCap = 12, banUserAction = true 
   if (chapters.length) {
     lines.push(`章内容（共 ${epicChapterCount(epic)} 章，已写到第 ${written} 章）：`);
     for (let i = 0; i < chapters.length; i++) {
-      const mark = i + 1 < written ? '✔' : (i + 1 === written + 1 ? '▶' : '·');
+      const mark = i + 1 <= written ? '✔' : (i + 1 === written + 1 ? '▶' : '·');
       lines.push(`　${mark} 第 ${i + 1} 章：${chapters[i]}`);
     }
   }

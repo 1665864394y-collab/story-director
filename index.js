@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.70.1';
+const VERSION = '0.70.2';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -1690,6 +1690,21 @@ async function rememberChapter(main, { live = null } = {}) {
     return true;
 }
 
+/** 当前主线章是否已经演完（所有拍已走完，或已标记章目标达成 / 已收尾）。 */
+function isMainChapterFinished(main = mainState()) {
+    const beats = beatsOf(main);
+    if (!beats.length) return false;
+    return currentBeat(main) > beats.length || truthy(main[KEY_CHAPTER_DONE]) || truthy(main[MAIN_CLOSED]);
+}
+
+/** 如果当前主线章已经演完且尚未记入章节史，先补记并推进篇章进度（幂等，不重复 +1）。 */
+async function settleFinishedChapterIfNeeded(main = mainState(), { live = null } = {}) {
+    if (!isMainChapterFinished(main)) return false;
+    const ok = await rememberChapter(main, { live });
+    if (ok) archiveFinishedEpic(live);
+    return ok;
+}
+
 // 阶段五：世界书
 
 const bundledWorldbookUrl = () => new URL('worldbook/story-director.json', import.meta.url).href;
@@ -3016,6 +3031,21 @@ function epicIsArchived(epic) {
     return list.some((item) => item?.why === 'finished'
         && String(item?.title ?? '') === title
         && JSON.stringify(item?.chapters) === JSON.stringify(chapters.slice(0, 24)));
+}
+
+/** 手动把已完结篇章的进度往回退时，同步撤回对应的「演义完了」归档记录，避免提示词仍把它当已归档处理。 */
+function unarchiveEpic(epic) {
+    const s = settings();
+    const list = Array.isArray(s.run.retiredEpics) ? s.run.retiredEpics : [];
+    const title = String(unwrap(epic?.[EP.title]) ?? '').trim();
+    const chaptersKey = JSON.stringify(epicChapters(epic).slice(0, 24));
+    const kept = list.filter((item) => !(item?.why === 'finished'
+        && String(item?.title ?? '') === title
+        && JSON.stringify(item?.chapters) === chaptersKey));
+    if (kept.length === list.length) return false;
+    s.run.retiredEpics = kept;
+    save();
+    return true;
 }
 
 /**
@@ -4422,14 +4452,21 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
     const old = beatsOf(previous);
     // 已经真的演过几拍：以 MVU 里的「当前拍 - 1」为准（这是唯一的真相来源）
     const alreadyPlayed = Math.max(0, Math.min(old.length, currentBeat(previous) - 1));
-    const played = restart || keep === 0
-        ? 0                                                   // 明确要求整章重来
+    const prevFinished = old.length > 0
+        && (currentBeat(previous) > old.length || truthy(previous[KEY_CHAPTER_DONE]) || truthy(previous[MAIN_CLOSED]));
+    const adoptNextAfterFinished = !restart && (keep === undefined || keep === null) && prevFinished;
+    const played = restart || keep === 0 || adoptNextAfterFinished
+        ? 0                                                   // 明确整章重来，或上一章已演完 → 新章从第 1 拍起
         : (keep === undefined || keep === null
             ? alreadyPlayed                                   // 默认：保住已演的，接着往后排
             : Math.max(0, Math.min(old.length, Math.round(toNumber(keep, 0)))));
     if (!fresh.length && played <= 0) {
         if (!quiet) toast('这一章没有拍列表，没有采用。', 'warning');
         return false;
+    }
+    // ★ 0.70.2：上一章已经演完、直接采用新章时，先把上一章补记进章节史并推进篇章进度（幂等，不重复 +1）。
+    if (adoptNextAfterFinished) {
+        if (await rememberChapter(previous, { live })) archiveFinishedEpic(live);
     }
     // 先把新给的拍裁到剩下的额度里，再拼接：这样总拍数**永远**不超过 BEAT_MAX，
     // 与注入（renderMainSection 的 maxBeats）和状态机（beats.length）三处同源。
@@ -4449,6 +4486,7 @@ async function applyChapter(chapter, { live = null, quiet = false, keep = undefi
         [KEY_BEAT_DONE]: false,
         [KEY_CHAPTER_DONE]: false,
         [KEY_READY]: false,
+        ...(played === 0 ? { [MAIN_CLOSED]: false } : {}),
         [KEY_REVIEW]: REVIEW_PASS,
         [KEY_REVIEW_NOTE]: '',
         [MAIN_STARTED]: played > 0 ? (String(unwrap(previous[MAIN_STARTED]) ?? '') || new Date().toISOString()) : new Date().toISOString(),
@@ -4524,6 +4562,14 @@ async function applyInterlude(interlude, { live = null, quiet = false } = {}) {
 /** 采用一段间章：进间章幕、写盘、把节奏基准一起播下。 */
 async function applyInterludeChapter(chapter, { live = null, quiet = false } = {}) {
     const s = settings();
+    // ★ 0.70.2：用户演完当前主线章的全部拍后，若没点「本章收尾」而是直接「开一段间章」，
+    //   在收起主线前先补记本章并推进篇章进度（幂等，已记过不会重复 +1）；章还没演完时不动篇章进度。
+    const prevMain = mainState(live);
+    const prevBeats = beatsOf(prevMain);
+    if (prevBeats.length > 0 && !truthy(prevMain[MAIN_CLOSED])
+        && (currentBeat(prevMain) > prevBeats.length || truthy(prevMain[KEY_CHAPTER_DONE]))) {
+        if (await rememberChapter(prevMain, { live })) archiveFinishedEpic(live);
+    }
     const beats = Array.isArray(chapter?.[IL.beats]) ? chapter[IL.beats] : [];
     const fields = { ...emptyInterlude(), ...chapter, [IL.active]: true, [IL.beat]: 1, [IL.beatDone]: false, [IL.done]: false, [IL.ready]: false };
     await patchInterlude(fields, { live });
@@ -5007,9 +5053,9 @@ async function openChapterDialog({ regenerate = false } = {}) {
         else { clearPin('chapter'); }
     }
 
-    // ★「重新生成本章」= 用户明确说要推倒重写 → 允许拍号回到 1（restart）。
-    //   其它所有路径（审查重排 / 重设计 / 采用 / 自动）都走自动保留，不会把进度打回去。
-    void generateChapter({ quiet: false, regenerate, restart: regenerate, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter') });
+    // ★「重新生成本章」与「设计下一章」都是开一整章（拍号从第 1 拍起，不继承上一章旧拍）。
+    //   只想保留已演拍时走「只重排剩下的拍」（openRemainingReplanDialog）。
+    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter') });
     return true;
 }
 
@@ -5415,10 +5461,21 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     //   undefined = 自动：保住这一章已经演过的拍，新拍接在后面（默认行为，防「重生成把进度打回第 1 拍」）；
     //   0 / restart: true = 整章重来；
     //   >0 = 强制保留前 N 拍。
+    let openingNextAfterFinished = false;
+    let finishedMainSnapshot = null;
     {
         const current = mainState();
         const currentBeats = beatsOf(current);
+        const currentFinished = isMainChapterFinished(current);
         const playedNow = Math.max(0, Math.min(currentBeats.length, currentBeat(current) - 1));
+        // ★ 0.70.2：当前主线章已经演完（拍全推完 / 已收尾），且本次是「开下一章」而非「重排当前章」：
+        //   ① 必须从第 1 拍开新章（不把上一章已演完的拍当成新章前几拍）；
+        //   ② 开生成前先补记刚演完的上一章并推进篇章进度（幂等），让神谕拿到更新后的 ▶ 章号。
+        openingNextAfterFinished = !regenerate && !(keep > 0) && currentFinished;
+        if (openingNextAfterFinished) {
+            restart = true;
+            finishedMainSnapshot = current;
+        }
         keep = (restart || keep === 0)
             ? 0
             : (keep === undefined || keep === null ? playedNow : Math.max(0, Math.round(toNumber(keep, 0))));
@@ -5431,6 +5488,10 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     if (!force && isBackingOff(key)) return false;
     const generateToken = beginGenerate(regenerate ? '重写这一章' : '下一章', { quiet });
     if (!generateToken) { onBlocked?.(); return false; }
+    if (openingNextAfterFinished && finishedMainSnapshot) {
+        await settleFinishedChapterIfNeeded(finishedMainSnapshot);
+        if (panel && !panel.hidden) render();
+    }
     const button = panel?.querySelector('.sd-generate-chapter');
     const label = button?.textContent || '';
     if (button && !quiet) { button.disabled = true; button.textContent = '生成中…'; }
@@ -6956,6 +7017,7 @@ function renderNowTab() {
             }).join('')}</ul>` : '';
 
     const dupWarning = duplicateDirectorNotice();
+    const startNext = !title || isMainChapterFinished(main);
     host.innerHTML = `
         ${dupWarning ? `<p class="sd-conflict"><b>⚠ 扩展冲突</b><br>${esc(dupWarning)}</p>` : ''}
         <div class="sd-card sd-card-main">
@@ -6983,7 +7045,7 @@ function renderNowTab() {
             ${scope ? `<p class="sd-line sd-dim"><b>范围</b>${esc(scope)}</p>` : ''}
             <ul class="sd-beats">${beatRows}</ul>${subdivBlock}
             <div class="sd-row">
-                <button type="button" class="sd-btn sd-generate-chapter" title="${title ? '按当前处境重写整章的拍（拍号会回到第 1 拍）' : '按当前处境设计下一章的拍列表'}">${title ? '重新生成本章' : '设计下一章'}</button>
+                <button type="button" class="sd-btn sd-generate-chapter" title="${startNext ? '将已演完的当前章记入章节史并推进篇章进度，按当前处境设计下一章的拍列表' : '按当前处境重写整章的拍（拍号会回到第 1 拍）'}">${startNext ? '设计下一章' : '重新生成本章'}</button>
                 <button type="button" class="sd-btn sd-subdiv-beat" title="一拍一层楼写不细 / 写不完：先分析这一拍，再把它展开成几段（一段一层楼，允许补新细节）；也可以提前给还没演到的拍排好，演到时自动生效" ${beat <= beats.length ? '' : 'disabled'}>${subdiv ? '重新细分这一拍' : '细分一拍'}</button>
                 ${subdiv ? `<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束细分（回主线）</button>` : ''}
                 <button type="button" class="sd-btn sd-force-open" title="跳过等待，现在就定篇章 + 开第一章">立刻开篇</button>
@@ -7037,7 +7099,7 @@ function renderNowTab() {
         </details>`;
 
     host.querySelector('.sd-generate-chapter')?.addEventListener('click', () => {
-        void openChapterDialog({ regenerate: !!title });
+        void openChapterDialog({ regenerate: !startNext });
     });
     host.querySelector('.sd-force-open')?.addEventListener('click', () => { void forceOpenStory(); });
     // ★ 0.51.0：细分这一拍（已细分 → 重新细分）
@@ -7796,7 +7858,9 @@ async function manualAdvanceBeat() {
     save();
     syncMainInjection();
     render();
-    toast(`已切到第 ${beat + 1} 拍（共 ${beats.length} 拍）。`, 'success');
+    toast(beat + 1 > beats.length
+        ? `第 ${beat} 拍已推进，本章 ${beats.length} 拍已全部演完（可点「设计下一章」或「本章收尾」开启下一章）。`
+        : `已切到第 ${beat + 1} 拍（共 ${beats.length} 拍）。`, 'success');
 }
 
 /**
@@ -7819,14 +7883,16 @@ async function finishChapter() {
     const s = settings();
     s.run.outlineReceipt = null;
     s.run.outlineHold = '';
+    // ★ 0.70.2：手动点「本章收尾」时立刻记史并推进篇章进度（rememberChapter 幂等，不会与后续导演心跳重复 +1），
+    //   避免 evaluateDirector 因忙锁 / 时钟 / 开关等原因提前返回导致篇章进度不动。
+    if (await rememberChapter(main)) archiveFinishedEpic();
     save();
     const advance = s.autoDirector && s.autoChapter;
     if (advance) {
-        // 手动收尾立即交给导演，记史与 closedChapter 交给正常收尾流程。
+        // 手动收尾立即交给导演，closedChapter 交给正常收尾流程在生成成功后钉死。
         s.run.closedChapter = '';
         s.run.aftermathAt = 0;
     } else {
-        await rememberChapter(main);
         s.run.closedChapter = `主线:${String(unwrap(main[MAIN_TITLE]) ?? '').trim()}`;
     }
     save();
@@ -8308,6 +8374,59 @@ async function manualAdvanceInterludeBeat() {
     toast(`间章切到第 ${beat + 1} 个日常画面（共 ${beats.length} 个）。`, 'success');
 }
 
+/**
+ * ★ 0.70.2：手动推进篇章进度（已写章数 +1，当前 ▶ 指向下一章）。
+ * 防止手动开新章 / 异常打断导致篇章章表进度没自动跟上时兜底纠偏。
+ */
+async function manualAdvanceEpicChapter() {
+    const epic = epicOf(rootOf());
+    const chapters = epicChapters(epic);
+    const total = chapters.length;
+    if (!epicStarted(epic) || !total) {
+        toast('还没有篇章章表，没法推进。', 'warning');
+        return false;
+    }
+    const written = epicChapter(epic);
+    if (written >= total) {
+        toast(`这一部的 ${total} 章已经全部标为写完 —— 要继续写请点「重排后续 / 扩充加章」或「重新定篇章（换一部）」。`, 'info');
+        return false;
+    }
+    const next = Math.min(total, written + 1);
+    await patchEpic({ [EP.chapter]: next });
+    syncMainInjection();
+    render();
+    toast(next >= total
+        ? `篇章进度已手动推进到 ${next}/${total} 章（这一部章表已全部标为写完）。`
+        : `篇章进度已手动推进：已写 ${next}/${total} 章，下一章指向第 ${next + 1} 章。`, 'success');
+    return true;
+}
+
+/**
+ * ★ 0.70.2：手动退回篇章进度（已写章数 -1，当前 ▶ 退回上一章）。
+ * 防止误推进、回退楼层或想重演上一章时无法把篇章进度退回来。
+ */
+async function manualRewindEpicChapter() {
+    const epic = epicOf(rootOf());
+    const chapters = epicChapters(epic);
+    const total = chapters.length;
+    if (!epicStarted(epic) || !total) {
+        toast('还没有篇章章表，没法退回。', 'warning');
+        return false;
+    }
+    const written = epicChapter(epic);
+    if (written <= 0) {
+        toast('已经在这一部第 1 章之前了（已写 0 章），不能再往回退。', 'info');
+        return false;
+    }
+    const prev = Math.max(0, Math.min(total, written) - 1);
+    await patchEpic({ [EP.chapter]: prev });
+    unarchiveEpic(epicOf(rootOf()));
+    syncMainInjection();
+    render();
+    toast(`篇章进度已手动退回：已写 ${prev}/${total} 章，当前指向第 ${prev + 1} 章。`, 'success');
+    return true;
+}
+
 /** 「现在回主线」：立刻收掉间章；自动换章开启时接着请神谕开新章。 */
 async function endInterludeNow() {
     const chapter = interludeChapterOf(rootOf());
@@ -8669,6 +8788,10 @@ function renderEpicTab() {
                 <span class="sd-chip ${done ? 'is-ok' : ''}">${progressNote}</span>
             </div>
             ${total ? `<ol class="sd-epic-list">${marks}</ol>` : '<p class="sd-note">还没有章 —— 点「重新定篇章」或「按现在的情况重新校准」让它排一次。</p>'}
+            ${total ? `<div class="sd-row">
+                <button type="button" class="sd-btn sd-next-epic-chapter" title="篇章进度没自动跟上时，手动把已写章数 +1（当前指向下一章）" ${written >= total ? 'disabled' : ''}>手动推进一章</button>
+                <button type="button" class="sd-btn sd-prev-epic-chapter" title="篇章进度推多 / 推早了时，手动把已写章数 -1（退回上一章）" ${written <= 0 ? 'disabled' : ''}>退回一章</button>
+            </div>` : ''}
             <details class="sd-fold">
                 <summary>✏️ 直接改章表（一条一行；编号会自动重排）</summary>
                 <div class="sd-fold-body">
@@ -8715,6 +8838,8 @@ function renderEpicTab() {
         render();
     });
     host.querySelector('.sd-save-epic')?.addEventListener('click', () => { void saveEpicFromForm(); });
+    host.querySelector('.sd-next-epic-chapter')?.addEventListener('click', () => { void manualAdvanceEpicChapter(); });
+    host.querySelector('.sd-prev-epic-chapter')?.addEventListener('click', () => { void manualRewindEpicChapter(); });
     host.querySelector('.sd-extend-epic')?.addEventListener('click', () => {
         void openEpicDialog({ mode: 'extend', entry: written });
     });

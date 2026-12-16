@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.70.2（自用分支）
+
+- 修复「主线拍推完后直接开启下一章 / 进间章时，篇章进度（`更新到第几章`）不自动推进、新章仍沿用旧拍或旧章号」的问题，并新增篇章进度手动推进 / 回退兜底按钮：
+  - **补齐所有换章入口的篇章结算（幂等，不重复 +1）**：
+    - 新增 `isMainChapterFinished()` 与 `settleFinishedChapterIfNeeded()`：`generateChapter()` 在「非重排当前章且当前主线已演完（拍全演完 / 章目标达成 / 已收尾）」时，自动把 `restart` 置为 `true`（新章从第 1 拍起，不再把旧章已演拍拼进新章），并在发给神谕前先补记上一章、推进 `史诗.更新到第几章` 与刷新界面，让神谕拿到的 `▶` 章号立刻指向下一章。
+    - `applyChapter()` 在上一章已演完且采用新章（`keep` 未显式指定、非重排）时，同样先补记上一章并从第 1 拍落盘、复位 `已收尾 = false`。
+    - `applyInterludeChapter()` 在主线已演完后直接「开一段间章」时自动补记上一章并推进篇章进度（主线未演完时中途插播间章不会提前推进）。
+    - `finishChapter()` 改为立刻幂等执行 `rememberChapter` + `archiveFinishedEpic`（不再完全依赖后续 `evaluateDirector()` 没被早退才记账）；`openChapterDialog()` 统一传 `restart: true`；`renderNowTab()` 在当前章已演完时将按钮自动切为「设计下一章」（`regenerate: false`）；`manualAdvanceBeat()` 推完最后一拍时给出明确收尾/下一章提示。
+  - **篇章手动推进与退回**：
+    - 新增 `manualAdvanceEpicChapter()`、`manualRewindEpicChapter()` 与 `unarchiveEpic()`；在「篇章」页章表卡片下方新增 `手动推进一章` / `退回一章` 按钮（到达 `0` 或章表上限时自动禁用）。
+    - 从已完结状态手动「退回一章」时同步撤回对应的「演义完了」归档记录，避免提示词仍将该篇章视为已归档。
+  - **视图修正**：`model.js` `renderEpicSection()` 修正已写章标记（`i + 1 <= written` 标 `✔`）并将默认 `chapterCap` 放宽至 `24`，与扩充加章上限一致。
+  - 版本号同步升至 `0.70.2`；`tests/epic-progress.test.js` 增补 4 条回归测试。
+
 ## 0.70.1（自用分支）
 
 - 优化篇章「重排后续 / 扩充加章」对**当前正在演那一章**的收尾衔接处理：

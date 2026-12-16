@@ -203,3 +203,89 @@ test('extending with adjustCurrent locks completed chapters, injects live chapte
     assert.ok(captured[0].content.includes('必须修改收尾「合」与转折钩子'));
     assert.ok(captured[1].content.includes('微调其收尾「合」以顺畅引出第 4 章'));
 });
+
+test('after extending an epic and finishing all beats of current chapter, opening next chapter advances epic progress and resets to beat 1', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 2});
+    f.run("settings().story.主线={...emptyMain(),标题:'第三章·夜探',章目标:'查明内鬼',拍:['一·入府','二·试探'],当前拍:1};");
+    // 先扩充加章（4 -> 5 章）
+    f.c.window.StoryOracleAPI.run = async () => block(['章一', '章二', '章三（微调收尾）', '章四（新增）', '章五（收束）']);
+    assert.equal(await f.run("generateEpic({quiet:true,force:true,mode:'extend',entry:2,targetChapters:5,keepChapters:2,adjustCurrent:true})"), true);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2);
+
+    // 推完本章所有拍（手动推进两拍 → 当前拍 = 3 > 2）
+    await f.run('manualAdvanceBeat()');
+    await f.run('manualAdvanceBeat()');
+    assert.equal(f.run("settings().story.主线['当前拍']"), 3);
+
+    // 直接点「设计下一章」（未先点「本章收尾」）→ 应自动补记上一章、把篇章进度推到 3/5、让神谕看到 ▶ 第 4 章，并从第 1 拍开新章
+    let captured = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        captured = messages;
+        return `<StoryChapters>
+章标题: 第四章·余波加码
+篇章: 篇章A
+范围: 城南旧馆
+章目标: 顺藤摸瓜找到幕后人
+拍:
+1. 线索指向城南旧馆
+2. 暗桩现身试探来意
+剧情锚点:
+1. 拿到旧馆账册
+2. 识破暗桩身份
+</StoryChapters>`;
+    };
+    assert.equal(await f.run("generateChapter({quiet:true,force:true,regenerate:false})"), true);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 3, '开启下一章后篇章进度必须自动推进到 3');
+    assert.ok(captured[1].content.includes('▶ 第 4 章：章四（新增）'), '发给神谕的篇章章表应已指向第 4 章');
+    assert.equal(f.run("settings().story.主线['标题']"), '第四章·余波加码');
+    assert.equal(f.run("settings().story.主线['当前拍']"), 1, '新章必须从第 1 拍起，不能保留上一章的旧拍');
+    assert.deepEqual(f.run("beatsOf(mainState())"), ['线索指向城南旧馆', '暗桩现身试探来意']);
+});
+
+test('entering interlude or adopting next chapter after finishing main beats settles epic progress without double-counting', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 1});
+    f.run("settings().story.主线={...emptyMain(),标题:'第二章·旧账',章目标:'讨回名录',拍:['拍1','拍2'],当前拍:3};");
+    await f.run("applyInterludeChapter({标题:'茶馆小憩',场合:'城东茶馆',拍:['泡茶闲聊']},{quiet:true})");
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2, '演完主线直接开间章时应补记本章并推进篇章进度');
+
+    // 直接采用新章（主线已收尾）不会重复 +1，且新章从第 1 拍起并清掉已收尾
+    await f.run("applyChapter({标题:'第三章·新局',篇章:'篇章A',范围:'城西',章目标:'破局',拍:['新拍1','新拍2'],剧情锚点:['锚1','锚2']},{quiet:true})");
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2, '同一章已记过章节史，不会重复 +1');
+    assert.equal(f.run("settings().story.主线['当前拍']"), 1);
+    assert.equal(f.run("settings().story.主线['已收尾']"), false);
+});
+
+test('entering interlude mid-chapter does not prematurely advance epic progress', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 1});
+    f.run("settings().story.主线={...emptyMain(),标题:'第二章·未完',章目标:'讨回名录',拍:['拍1','拍2'],当前拍:2};");
+    await f.run("applyInterludeChapter({标题:'中途插播',场合:'客栈',拍:['歇脚']},{quiet:true})");
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 1, '主线尚未演完时开间章不应提前推进篇章进度');
+});
+
+test('manualAdvanceEpicChapter and manualRewindEpicChapter clamp boundaries and unarchive on rewind', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 2});
+    assert.equal(await f.run('manualAdvanceEpicChapter()'), true);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 3);
+    assert.equal(await f.run('manualAdvanceEpicChapter()'), true);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 4);
+    assert.equal(await f.run('manualAdvanceEpicChapter()'), false, '已写满全部章表后不可越界推进');
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 4);
+
+    // 模拟已归档后手动退回一章 → 应同步撤回归档标记
+    f.run('archiveFinishedEpic();');
+    assert.equal(f.run('epicIsArchived(epicOf(rootOf()))'), true);
+    assert.equal(await f.run('manualRewindEpicChapter()'), true);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 3);
+    assert.equal(f.run('epicIsArchived(epicOf(rootOf()))'), false, '从完结态退回一章后应撤回已归档状态');
+
+    // 一直退到 0 章边界
+    await f.run('manualRewindEpicChapter()');
+    await f.run('manualRewindEpicChapter()');
+    await f.run('manualRewindEpicChapter()');
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 0);
+    assert.equal(await f.run('manualRewindEpicChapter()'), false, '已退到 0 章后不可再退');
+});
