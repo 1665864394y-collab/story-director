@@ -72,7 +72,7 @@ export function configureDesignPrompt(builtin,_sections={},parameters={}) {
             interlude_chapter:'设计间章',thread:'设计支线',interlude:'设计插曲'}[parts.key];
     const context=['本次任务：'+task,
         '本次程序参数：'+JSON.stringify(runtime),
-        '实际处境、用户要求、已演内容与篇章章表见本次用户消息。已发生事实和已演部分不可撤销。',
+        '实际处境、用户要求与朱批、已演内容与篇章章表见本次用户消息。已发生事实和已演部分不可撤销；当用户的要求或朱批与篇章章表冲突时，以用户的要求和朱批为最高优先。',
         '仅字段内部的写法按对应字段条目执行，不把一项字段要求套到其他字段。任务、真实设定和已演进度仍以程序与上下文为准。'];
     const format=preThink ? parts.format.replace('且**只输出一个区块**','先输出 <preThink>〔按返回前置内容配置填写〕</preThink>，再输出一个剧情结果区块') : parts.format;
     const contract=['【固定返回格式：仅约束标签、顶层字段与数据结构】',...context,

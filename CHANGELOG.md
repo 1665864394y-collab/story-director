@@ -1,5 +1,14 @@
 # 更新记录
 
+## 0.69.0（自用分支）
+
+- 修复「设 6 拍常只生成 4 拍」与「生成主线 / 细化节拍不听用户要求与朱批」两类问题：
+  - **拍数策略改为方案 B（目标拍数，最多允许少 1 拍）**：`buildChapterSystemPrompt` 与 `prompt-fields.js`（`chapter_beats`）移除「上限预算」「3~4 拍已完整交代/已饱满即可收束」「宁可少排几拍留白」等下拉锚点，改为以用户设定的 N 拍为目标拍数（主线骨架偏短时主动用简练日常/过渡/并行暗流短拍补实，仅在无合理过渡或停在重大危机路口时最多允许少 1 拍）；同步修复 `regenerateRemainingBeats` 用户消息按 `tail.length` 而非 `remainingBeatBudget(played, beatTarget)` 算剩余拍数的口径打架。
+  - **明确用户要求与朱批高于篇章章表与原拍定位**：`buildChapterSystemPrompt`、`buildSubdivSystemPrompt`、`focusedStateBlock`、`prompt-worldbook.js` 与 `buildUserPrompt` 尾注统一写入「用户要求与朱批（最高优先）> 近期对话既成事实 > 篇章章表 / 原拍默认定位」，并新增用户意图转译原则（将涉及 `{{user}}` 的方向转译为世界侧/NPC 主动递出舞台与契机）；放开局部重排「这一章的定位不要变」的硬锁。
+  - **优化用户消息尾部注意力与旧钉子冲突**：`buildUserPrompt` 将 `antiRepeatBlock` 提前至用户要求与朱批之前，让用户要求与朱批紧贴最终尾注；当本次输入了与旧钉住要求不同的新要求时，明确将旧钉子降为长期参考、本次新要求升为最高优先，避免新旧要求互掐。
+  - **补齐细化节拍（`subdiv`）上下文缺陷**：重新细分时 `buildSubdivSystemPrompt` 注入该拍的「上一版展开（旧标题 / 旧分析 / 各段原文）」供对照朱批修改；`focusedStateBlock('subdiv')` 裁剪整部篇章章表与大高潮噪音，只保留篇章背景与既成事实。
+  - 同步 `worldbook/story-director.json`（`sd_field_chapter_beats` 与 `sdPromptDefaultHash`、`srVersion: 0.69.0`）、`manifest.json` 与 `index.js` 版本号为 `0.69.0`；`tests/chapter-continuity.test.js` 增补 4 条回归测试。
+
 ## 0.68.0（自用分支）
 
 - 按《故事导演-节拍提示词DSH替换修改指南》v2 更新「节拍（chapter）」层（只动 chapter，`<StoryChapters>` 标签/顶层字段/解析契约与 epic/subdiv/thread/interlude 不动）：
