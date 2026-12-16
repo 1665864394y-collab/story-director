@@ -56,3 +56,16 @@ test('regenerate prompts do not carry the old "换个说法" negative echo', () 
     const scrap = f.build('buildChapterSystemPrompt', { regenerate: true, keep: 0, rejected: { scrap: true } });
     assert.ok(!scrap.includes('换个说法'));
 });
+
+test('chapter prompts enforce concise director-cue length and pause at open decision crossroads', () => {
+    const f = directorFixture();
+    const nextPrompt = f.build('buildChapterSystemPrompt', { remaining: 6, keep: 0 });
+    assert.ok(nextPrompt.includes('40~90 字'));
+    assert.ok(nextPrompt.includes('关节节点停顿与开放式抉择'));
+    assert.ok(!nextPrompt.includes('每拍必须能在正文里演出一整层楼的丰富画面与细节'));
+
+    const partialPrompt = f.build('buildChapterSystemPrompt', { remaining: 3, keep: 2 });
+    assert.ok(partialPrompt.includes('40~90 字'));
+    assert.ok(partialPrompt.includes('关节节点停顿与开放式抉择'));
+    assert.ok(!partialPrompt.includes('每拍必须能在正文里演出一整层楼的丰富画面与细节'));
+});
