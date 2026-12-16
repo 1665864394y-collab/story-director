@@ -451,6 +451,12 @@ dialog.sd-dialog .sd-dialog-field input {
     resize: vertical;
 }
 dialog.sd-dialog .sd-dialog-row { display: flex; flex-wrap: wrap; gap: 10px; }
+dialog.sd-dialog .sd-dialog-check {
+    display: flex; align-items: flex-start; gap: 7px;
+    margin: 8px 0; font-size: 12px; line-height: 1.5; cursor: pointer;
+}
+dialog.sd-dialog .sd-dialog-check[hidden] { display: none; }
+dialog.sd-dialog .sd-dialog-check input { margin-top: 2px; flex: 0 0 auto; }
 dialog.sd-dialog .sd-dialog-note {
     margin: 0 0 10px;
     padding: 8px 10px;

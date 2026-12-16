@@ -177,3 +177,29 @@ test('extend prompt coordinates climax placement and preserves fixed <StoryEpic>
     assert.ok(configured.includes('保留已锁定章节不变，重排并扩充这一部篇章的后续章节'));
     assert.ok(configured.endsWith(splitDesignPrompt(raw).format));
 });
+
+test('extending with adjustCurrent locks completed chapters, injects live chapter context, and allows tail handoff adjustment', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 2});
+    f.run("settings().story.主线={...emptyMain(),标题:'转折夜谈',章目标:'查明内鬼并压下风波',拍:['一·入府','二·试探','三·质问收尾'],当前拍:2};");
+    let captured = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        captured = messages;
+        return block(['被乱改一', '被乱改二', '章三（保留主干，收尾改成留下余波引出第四章）', '章四（新增蓄势与冲突加码）', '章五（余波收束）']);
+    };
+    const ok = await f.run("generateEpic({quiet:true,force:true,mode:'extend',entry:2,targetChapters:5,keepChapters:2,adjustCurrent:true})");
+    assert.equal(ok, true);
+    assert.deepEqual(f.run("epicChapters(epicOf(rootOf()))"), [
+        '章一',
+        '章二',
+        '章三（保留主干，收尾改成留下余波引出第四章）',
+        '章四（新增蓄势与冲突加码）',
+        '章五（余波收束）',
+    ], '前两章锁死不变，第三章允许只微调收尾衔接');
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2);
+    assert.ok(captured[0].content.includes('🔧 第 3 章：章三'));
+    assert.ok(captured[0].content.includes('第 3 章当前主线实况'));
+    assert.ok(captured[0].content.includes('已演拍：1. 一·入府'));
+    assert.ok(captured[0].content.includes('必须修改收尾「合」与转折钩子'));
+    assert.ok(captured[1].content.includes('微调其收尾「合」以顺畅引出第 4 章'));
+});
