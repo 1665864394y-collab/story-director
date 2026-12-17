@@ -1384,7 +1384,7 @@ function renderAnchorConstraint(anchor, { landedHold = false, strictHold = '' } 
   ];
 }
 
-export function renderContractSection({ banUserAction = true, mode = 'main', beat = '', landingBy = '', hasCoop = false, hasCoopDirectorReport = false, strengthenOutline = false, anchor = '', chapterClosing = false } = {}) {
+export function renderContractSection({ banUserAction = true, mode = 'main', beat = '', subdivParent = '', landingBy = '', hasCoop = false, hasCoopDirectorReport = false, strengthenOutline = false, anchor = '', chapterClosing = false } = {}) {
   if (mode === 'coop') return ['【当前演出为 Coop】只按 Coop 专用契约回报，主线、间章及普通支线均暂停，不写它们的落拍命令。'];
   const inInterlude = mode === 'interlude';
   const strictOutline = !inInterlude && strengthenOutline === true && Boolean(anchor);
@@ -1456,6 +1456,9 @@ export function renderContractSection({ banUserAction = true, mode = 'main', bea
   lines.push(
     inInterlude ? '【这一轮该演的画面 —— 演完它才算落拍】' : '【这一轮该演的一拍 —— 演完它才算落拍】',
     beat ? `<${CURRENT_BEAT_TAG}>${beat}</${CURRENT_BEAT_TAG}>` : beat,
+    ...(subdivParent ? [
+      `（背景参考 · 所属整拍：${subdivParent} —— ⚠ 落拍只判定上面「当前这一段」是否发生，不要把所属整拍的其余段落或后续才出场的人物算进本段要求！）`,
+    ] : []),
     ...(strictOutline ? [
       `<当前拍锚点>${anchor}</当前拍锚点>`,
       '锚点是本拍唯一完成条件；上面的拍只说明演出方向。只有正文中该锚点结果确实成立，才能确认本拍完成。',
@@ -1463,6 +1466,7 @@ export function renderContractSection({ banUserAction = true, mode = 'main', bea
     '',
     `【落拍判据：满足这些才把 ${flag} 写成 true】`,
     `　· 正文里 **\`<${CURRENT_BEAT_TAG}>\` 里那件事已经完整发生**了 —— 不是刚要开始、不是只做了一半、不是只被提到或只做了铺垫；`,
+    `　· 只要正文里 \`<${CURRENT_BEAT_TAG}>\` 的核心事件与局面变化已经实际发生，即应写 \`${flag} = true\`；合理微调了触发人物/方式、次要配角未全员到场、正文停在留给 {{user}} 回应的路口、或整章目标尚未完成，都不妨碍本拍落地；`,
     '　· 正文是**报错 / 空白 / 明显被截断**时，什么都不要写（保持 false；插件会继续等，这比写错安全）；',
     `　· ⚠ **{{user}} 的指令要是把场面带到别处、这一拍的事没发生**（他做了别的事、把剧情推去了另一边），`
       + `**不要**写 \`${flag} = true\` —— 那一拍还欠着，插件下一轮会接着盯；`,
@@ -1508,13 +1512,14 @@ export function renderContractSection({ banUserAction = true, mode = 'main', bea
         ? '  这个聊天里由**额外的变量模型**在正文写完后回填 —— **讲故事的人什么都不要写**：不要把 `_.set` / `<UpdateVariable>` 写进正文或任何可见输出。'
         : '  由你在回复末尾用 `_.set` 写（写在 `<UpdateVariable>` 区块里，字段见下）。',
       '· **判断类**（`合理性审查`）：**只有写正文的模型判断得了** —— 变量模型只看到成品，它不知道你演不演得出来。',
+      ...(byExtra ? [`  （⚠ 下方 \`<${SELF_CHECK_TAG}>\` 仅供写正文的模型写前自检；**额外的变量模型只看上面的【落拍判据】核对最终正文并回填变量，不要把自检第 ①~④ 项当成阻止落拍的要求**。）`] : []),
       '  所以**每一轮都先交一份自检、再动笔写正文**（写在回复**最开头**；插件读走、从消息里剥掉，读者看不到）：',
       '```',
       `<${SELF_CHECK_TAG}>`,
       `① 注入要我演的（把 <${CURRENT_BEAT_TAG}> 里那句抄一遍，别改）：…`,
       '② 我这一轮实际打算写：…',
       '③ 两件事是不是一回事：是 / 不是（不是就写差在哪）',
-      '④ 这一拍要成立、还缺的那一步在谁手里：NPC / 环境 / {{user}}（在 {{user}} 手里就别替他做）',
+      '④ 这一拍要成立、还缺的那一步在谁手里：无（条件已齐） / NPC / 环境 / {{user}}（在 {{user}} 手里就别替他做）',
       `⑤ 结论：${REVIEW_PASS}</${SELF_CHECK_TAG}>`,
       '```',
       '　· ★ **{{user}} 的言行优先**：他要是把场面带到别处，就照 ③ 报 —— **不许**「结论写通过、再把这一拍算成落拍」。',
@@ -1550,6 +1555,7 @@ export function renderContractSection({ banUserAction = true, mode = 'main', bea
     );
   }
   lines.push(
+    `　· 若当前角色卡使用 JSONPatch，对应写法为 \`{"op":"replace","path":"/${inInterlude ? '故事导演/间章/本拍已落' : '故事导演/主线/本拍已落'}","value":true}\`（写进同一个 \`<UpdateVariable>\` 即可）。`,
     `　· \`${NS}.${EPIC}.*\`（篇章）是**导演写的，你只读** —— 不要自己改它。`,
     '　· 只有**正文里真的演完了**（见上面的落拍判据）才写这些命令；写不出、拿不准就什么都不写（插件不会因此卡住，下一轮照旧引导）。',
     // 幕的边界要说清：现在在演哪一种幕，就只写那一种的字段。
@@ -2124,7 +2130,7 @@ export function landingOpsInReply(text) {
     try {
       const patch = JSON.parse(src.slice(start, i + 1));
       const path = /^\/(?:stat_data\/)?故事导演\/(主线|间章)\/([^/]+)$/.exec(patch.path);
-      if (path && ['add', 'replace', 'remove'].includes(patch.op)) {
+      if (path && ['add', 'replace', 'insert', 'remove'].includes(patch.op)) {
         operations.push({ index: start, section: path[1], field: path[2], value: patch.op === 'remove' ? false : patch.value });
       }
     } catch { /* Malformed JSON cannot report a completed beat. */ }

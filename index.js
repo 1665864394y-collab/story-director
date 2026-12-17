@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.70.3';
+const VERSION = '0.71.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -436,6 +436,14 @@ const DEFAULT = {
     /** 内部记账：上次关总开关时，是我们把世界书摘下来的吗？（见 bookUnmountOnOff） */
     bookMountedBySwitch: false,
 
+    /**
+     * ★ 0.71.0：是否启用「全局共享剧情状态」（所有角色卡 / 聊天共用同一份篇章、主线、细分、支线、插曲与章节史）。
+     * 默认 false（按聊天各自独立，防不同卡串台）；开启后换卡 / 角色卡更新可直接无缝接续同一份故事计划。
+     */
+    globalStory: false,
+    /** 各聊天切片的简要来源信息（角色名 / 聊天名 / 更新时间），供跨卡导入弹窗展示。 */
+    chatMeta: {},
+
     /** 运行游标（每个聊天一份切片，随聊天切换）。 */
     run: {
         chatId: '',
@@ -678,6 +686,7 @@ function store() {
     }
     if (!isPlainObject(box.run)) box.run = JSON.parse(JSON.stringify(DEFAULT.run));
     if (!isPlainObject(box.chapters)) box.chapters = {};
+    if (!isPlainObject(box.chatMeta)) box.chatMeta = {};
     // ★ 0.60.4：上限默认改成「不限」。老存档里那几个数值（12000 = 0.60.2 的默认、40000 = 0.60.3 的默认）
     //   一次性清成 0；**自己改过别的数**（≠这两个）原样不动 —— 那是他有意设的。
     if (Math.round(toNumber(box.transcriptLimitBoost, 0)) < 3) {
@@ -692,10 +701,82 @@ function store() {
     return box;
 }
 
+const GLOBAL_SLICE_KEY = '__global__';
+
+/** 当前生效的存储槽位键：开启全局共享时统一用 GLOBAL_SLICE_KEY，否则按聊天独立隔离。 */
+function activeSliceKey(s = store()) {
+    return s?.globalStory ? GLOBAL_SLICE_KEY : chatKey();
+}
+
+/** 剧情状态是否非空（供全局切换与跨卡导入列表判断）。 */
+function sliceHasContent(slice) {
+    if (!isPlainObject(slice)) return false;
+    if (nsHasState(slice.story)) return true;
+    const chs = isPlainObject(slice.chapters) ? Object.keys(slice.chapters).filter((k) => /^\d+$/.test(k)) : [];
+    return chs.length > 0;
+}
+
+/** 记录切片来源标签与更新时间（供跨卡导入界面显示）。 */
+function recordSliceMeta(s, sliceKey) {
+    if (!s || !sliceKey) return;
+    if (!isPlainObject(s.chatMeta)) s.chatMeta = {};
+    const label = sliceKey === GLOBAL_SLICE_KEY
+        ? '全局共享槽位'
+        : (chatLabel() || s.chatMeta[sliceKey]?.label || '');
+    s.chatMeta[sliceKey] = {
+        label,
+        chatId: chatKey() || s.chatMeta[sliceKey]?.chatId || '',
+        updatedAt: new Date().toISOString(),
+    };
+}
+
+/**
+ * 跨卡 / 跨聊天迁移或全局共享切换聊天时：
+ * 保留所有剧情内容类字段（进度、钉住要求、篇章历史、归档等），
+ * 把绑定在旧聊天楼层号上的计时游标平滑对齐到当前新聊天，
+ * 防止切到新卡后被误判成「删楼回退」或把整份 `run` 清空。
+ */
+const PORTABLE_RUN_KEYS = [
+    'mode', 'focusBeat', 'focusInterlude',
+    'epicPin', 'chapterPin', 'chapterPinFor', 'threadPin', 'interludePin',
+    'gapPin', 'gapPinFor', 'gapPinPending',
+    'retiredEpics', 'epicHistory', 'discardedEpicKeepRounds',
+    'chapterId', 'reviewStrikes', 'reviewStrikesFor', 'epicRewroteFor',
+    'lastInterlude', 'closedChapter', 'auditedFor', 'lastAudit',
+    'setupNote', 'beatNote',
+];
+
+function rebaseRunForCurrentChat(rt, { key = chatKey(), count = aiMessageCount(), main = null, interlude = null } = {}) {
+    if (!isPlainObject(rt)) return rt;
+    rt.chatId = key || '';
+    rt.replyClockVersion = 1;
+    rt.armedAt = count;
+    rt.lastCount = count;
+    rt.beatAt = 0;
+    rt.lastLandedTurn = count;
+    rt.focusBeatSince = count;
+    rt.focusStale = '';
+    rt.landedHold = '';
+    rt.outlineReceipt = null;
+    rt.outlineHold = '';
+    rt.reviewFromReply = null;
+    rt.chapterOpenedAt = count;
+    rt.aftermathAt = 0;
+    rt.threadAt = count;
+    rt.interludeAt = count;
+    rt.epicAt = count;
+    rt.redesignAt = 0;
+    rt.lastGenerateAt = 0;
+    rt.opSeen = false;
+    if (main) rt.focusBeat = currentBeat(main);
+    if (interlude) rt.focusInterlude = interludeBeat(interlude);
+    return rt;
+}
+
 function settings() {
     const box = store();
     ensureChatSlice(box);
-    if (box.run.replyClockVersion !== 1 && box.chatSliceKey && box.chatSliceKey === chatKey()) {
+    if (box.run.replyClockVersion !== 1 && box.chatSliceKey && box.chatSliceKey === activeSliceKey(box)) {
         migrateReplyClock(box, window.SillyTavern?.getContext?.()?.chat);
     }
     return box;
@@ -841,25 +922,57 @@ function applySliceToSettings(s, slice) {
 }
 
 function ensureChatSlice(s) {
-    const key = chatKey();
+    const currentChat = chatKey();
+    const key = s.globalStory ? GLOBAL_SLICE_KEY : currentChat;
     if (!key) return false;
-    if (s.chatSliceKey === key) return false;
     if (!isPlainObject(s.chats)) s.chats = {};
-    if (s.chatSliceKey) s.chats[s.chatSliceKey] = sliceFromSettings(s);
-    // 旧键没有角色身份：首次打开时迁移并移除旧键，避免另一张同名聊天的卡再次领走它。
-    const legacyKey = chatKey({ legacy: true });
-    if (key !== legacyKey && !isPlainObject(s.chats[key]) && isPlainObject(s.chats[legacyKey])) {
-        s.chats[key] = s.chats[legacyKey];
-        delete s.chats[legacyKey];
-        if (s.chats[key].run?.chatId === legacyKey) s.chats[key].run.chatId = key;
+    if (s.chatSliceKey === key) {
+        // 全局共享模式下切到另一张卡 / 另一个聊天时：保留全局剧情计划，只对齐当前聊天的楼层游标
+        if (s.globalStory && currentChat && s.run?.chatId !== currentChat) {
+            const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
+            rebaseRunForCurrentChat(s.run, {
+                key: currentChat,
+                count: aiMessageCount(),
+                main: mainOf(root),
+                interlude: interludeChapterOf(root),
+            });
+            s.chats[key] = { run: s.run, chapters: s.chapters, story: s.story };
+            save();
+            return true;
+        }
+        return false;
+    }
+    if (s.chatSliceKey) {
+        s.chats[s.chatSliceKey] = sliceFromSettings(s);
+        if (sliceHasContent(s.chats[s.chatSliceKey])) recordSliceMeta(s, s.chatSliceKey);
+    }
+    // 旧键没有角色身份：仅在按聊天隔离模式下迁移并移除旧键，避免另一张同名聊天的卡再次领走它。
+    if (!s.globalStory) {
+        const legacyKey = chatKey({ legacy: true });
+        if (key !== legacyKey && !isPlainObject(s.chats[key]) && isPlainObject(s.chats[legacyKey])) {
+            s.chats[key] = s.chats[legacyKey];
+            delete s.chats[legacyKey];
+            if (s.chats[key].run?.chatId === legacyKey) s.chats[key].run.chatId = key;
+        }
     }
     if (!isPlainObject(s.chats[key])) {
         s.chats[key] = JSON.parse(JSON.stringify({ run: DEFAULT.run, chapters: {}, story: {} }));
         // ★ 第一次见到这个聊天 → 立刻播下「就位基准」（见 run.armedAt）：
         //   所有「聊满 N 轮才动手」都从这一刻算起，而不是拿整个聊天的历史条数。
         armNow(s.chats[key].run);
+        if (currentChat) s.chats[key].run.chatId = currentChat;
     }
     applySliceToSettings(s, s.chats[key]);
+    if (s.globalStory && currentChat && s.run.chatId !== currentChat) {
+        const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
+        rebaseRunForCurrentChat(s.run, {
+            key: currentChat,
+            count: aiMessageCount(),
+            main: mainOf(root),
+            interlude: interludeChapterOf(root),
+        });
+        s.chats[key] = { run: s.run, chapters: s.chapters, story: s.story };
+    }
     s.chatSliceKey = key;
     // 这里保存的是每局唯一的计划，不能按缓存数量淘汰。
     save();
@@ -870,6 +983,7 @@ function persistChatSlice() {
     const s = settings();
     if (!s.chatSliceKey) return false;
     s.chats[s.chatSliceKey] = sliceFromSettings(s);
+    if (sliceHasContent(s.chats[s.chatSliceKey])) recordSliceMeta(s, s.chatSliceKey);
     save();
     return true;
 }
@@ -939,6 +1053,7 @@ function storyNs() {
 function saveStory() {
     const s = settings();
     migrateEpicKeys(s.story);
+    if (s.chatSliceKey && nsHasState(s.story)) recordSliceMeta(s, s.chatSliceKey);
     save();
 }
 
@@ -1424,6 +1539,9 @@ function landingReportedByReply(kind, reply = captureDirectorReply(), count = ai
         if (!s.run.opSeen) { s.run.opSeen = true; save(); }
         return want;
     }
+    // ★ 0.71.0：在「额外模型解析」模式下，变量命令由独立模型直接写入 MVU 而通常不落进正文 `mes`；
+    //   若历史上因偶发正文输出留下 `opSeen = true`，不能据此把额外模型写进 MVU 的 `本拍已落 = true` 误判为 false 并静默抹掉。
+    if (landingByExtraModel()) return null;
     return settings().run.opSeen ? want : null;
 }
 
@@ -2072,19 +2190,30 @@ function currentBeatLine() {
         }
         const main = mainOf(root);
         const beats = beatsOf(main);
-        // ★ 0.51.0：这一拍正在细分时，契约里要给的是**这一格**（不是整拍），
-        //   否则额外变量模型只会按「这一拍」盖章，格号永远推不动。
+        // ★ 0.51.0 / 0.71.0：这一拍正在细分时，`<本轮这一拍>` 里**只放当前这一段本身**；
+        //   所属整拍（parent）改由 `currentSubdivParent()` 放到标签外部做背景参考，
+        //   避免额外变量模型把「父拍里后几段才出场的人物/结果」误当成本段验收条件而永远判 false。
         const subdiv = subdivActive(main);
         if (subdiv) {
             const k = Math.min(subdiv.items.length, Math.max(1, Math.round(toNumber(subdiv.current, 1))));
             const item = String(subdiv.items[k - 1] ?? '').trim();
-            const parent = String(unwrap(beats[subdiv.beat - 1]) ?? '').trim();
-            return `第 ${subdiv.beat} 拍（已展开为 ${subdiv.items.length} 段）· 第 ${k}/${subdiv.items.length} 段：${item}`
-                + (parent ? `（这一拍要达成的事：${parent}）` : '');
+            return item ? `第 ${subdiv.beat} 拍 · 第 ${k}/${subdiv.items.length} 段：${item}` : '';
         }
         const n = Math.max(1, Math.round(toNumber(currentBeat(main), 1)));
         const text = String(unwrap(beats[n - 1]) ?? '').trim();
         return text ? `第 ${n} 拍 / 共 ${beats.length} 拍：${text}` : '';
+    } catch { return ''; }
+}
+
+/** 细分生效时返回所属父拍原文（供契约放在 `<本轮这一拍>` 之外作只读背景参考）。 */
+function currentSubdivParent() {
+    if (coop?.occupies() || currentMode() === 'interlude') return '';
+    try {
+        const main = mainOf(rootOf());
+        const subdiv = subdivActive(main);
+        if (!subdiv) return '';
+        const beats = beatsOf(main);
+        return String(unwrap(beats[subdiv.beat - 1]) ?? '').trim();
     } catch { return ''; }
 }
 
@@ -2120,6 +2249,7 @@ function syncMainInjection() {
                 banUserAction: settings().banUserAction !== false,
                 mode: currentMode(),
                 beat: currentBeatLine(),
+                subdivParent: typeof currentSubdivParent === 'function' ? currentSubdivParent() : '',
                 landingBy: landingByExtraModel() ? 'extra' : '',
                 hasCoop: !!coopContract,
                 hasCoopDirectorReport: coopTurn?.requiresDirectorReport,
@@ -2168,6 +2298,8 @@ function renderDiagnostics(text = null, contract = null) {
             })(),
             `神谕接口：${(() => { const r = oracleCompatReport(); return r.fatal ? `不可用（${r.missing[0] || '未知'}）` : (r.ok ? '齐全' : `缺 ${r.missing.length} 项可选能力`); })()}`,
             `导演：${s.autoDirector ? '自动推进中' : '已暂停'}`,
+            `存储模式：${s.globalStory ? '全局共享（跨卡共用）' : '按聊天独立'}`,
+            `变量回填：${landingByExtraModel() ? '额外模型解析' : '随正文输出'}`,
             `本聊天切片：${s.chatSliceKey || '未就绪'}`,
         ].join('　');
     }
@@ -2179,6 +2311,10 @@ function renderDiagnostics(text = null, contract = null) {
             ?? (settings().injectContract
                 ? renderContractSection({
                     banUserAction: settings().banUserAction !== false,
+                    mode: currentMode(),
+                    beat: currentBeatLine(),
+                    subdivParent: currentSubdivParent(),
+                    landingBy: landingByExtraModel() ? 'extra' : '',
                     strengthenOutline: settings().strengthenOutline === true,
                     anchor: settings().strengthenOutline === true ? currentAnchor(main) : '',
                 }).join('\n')
@@ -6000,15 +6136,26 @@ async function evaluateDirector({ live = null, reply } = {}) {
 
         const key = chatKey();
         if (s.run.chatId !== key) {
-            s.run = JSON.parse(JSON.stringify(DEFAULT.run));
-            s.run.chatId = key;
-            // ★ 顺手把引用接回去：`applySliceToSettings` 是**同一个对象**（不是克隆），
-            //   上面这行克隆会把切片与前台的联系打断 —— 不接回去，本次会话推进的游标
-            //   （beatAt / threadAt / armedAt …）就只活在前台，一刷新被旧切片盖掉。
-            //   ⚠ `story` 也要带上（0.38.3 补）：切片键是 `CHAT_SLICE_KEYS` 那三个，
-            //     这里少写一个就等于**把这一局的剧情状态从切片里抹掉** —— 下次切回这个聊天，
-            //     `applySliceToSettings` 会拿默认空 story 盖上去（计划整个丢）。
-            if (isPlainObject(s.chats)) s.chats[key] = { run: s.run, chapters: s.chapters, story: s.story };
+            if (s.globalStory) {
+                const rootNow = { [NS]: isPlainObject(s.story) ? s.story : {} };
+                rebaseRunForCurrentChat(s.run, {
+                    key,
+                    count: aiMessageCount(),
+                    main: mainOf(rootNow),
+                    interlude: interludeChapterOf(rootNow),
+                });
+                if (isPlainObject(s.chats)) s.chats[GLOBAL_SLICE_KEY] = { run: s.run, chapters: s.chapters, story: s.story };
+            } else {
+                s.run = JSON.parse(JSON.stringify(DEFAULT.run));
+                s.run.chatId = key;
+                // ★ 顺手把引用接回去：`applySliceToSettings` 是**同一个对象**（不是克隆），
+                //   上面这行克隆会把切片与前台的联系打断 —— 不接回去，本次会话推进的游标
+                //   （beatAt / threadAt / armedAt …）就只活在前台，一刷新被旧切片盖掉。
+                //   ⚠ `story` 也要带上（0.38.3 补）：切片键是 `CHAT_SLICE_KEYS` 那三个，
+                //     这里少写一个就等于**把这一局的剧情状态从切片里抹掉** —— 下次切回这个聊天，
+                //     `applySliceToSettings` 会拿默认空 story 盖上去（计划整个丢）。
+                if (isPlainObject(s.chats)) s.chats[key] = { run: s.run, chapters: s.chapters, story: s.story };
+            }
             save();
         }
 
@@ -7126,6 +7273,7 @@ function renderNowTab() {
             <div class="sd-chips">
                 ${busyChip()}
                 ${statusChip(!!s.autoDirector, s.autoDirector ? '总开关：开' : '总开关：关')}
+                ${statusChip(!!s.globalStory, s.globalStory ? '全局共享' : '按聊天独立')}
                 ${statusChip(!!mvu(), mvu() ? 'MVU 就绪' : 'MVU 未加载')}
                 ${statusChip(typeof oracleApi()?.run === 'function', typeof oracleApi()?.run === 'function' ? '神谕可用' : '神谕不可用')}
                 ${statusChip(isGlobalBookEnabled(PLUGIN_WORLD), isGlobalBookEnabled(PLUGIN_WORLD) ? '世界书已挂载' : '世界书未挂载')}
@@ -7135,6 +7283,7 @@ function renderNowTab() {
             <p class="sd-note sd-pacing">${esc(pacingHint())}</p>
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-toggle-director">${s.autoDirector ? '关掉总开关' : '打开总开关'}</button>
+                <button type="button" class="sd-btn sd-transfer-story" title="从旧角色卡 / 其他聊天一键导入故事导演数据，或前往「设定」开启全局共享与 JSON 备份">跨卡迁移</button>
                 <button type="button" class="sd-btn sd-prompt-log-btn" title="看插件原样交出去的那两条消息（system + user 全文）">👁 提示词</button>
                 <button type="button" class="sd-btn sd-clear-story">清空这个故事</button>
             </div>
@@ -7178,6 +7327,7 @@ function renderNowTab() {
     host.querySelector('.sd-manage-thread')?.addEventListener('click', () => { settings().tab = 'side'; save(); render(); });
     host.querySelector('.sd-manage-interlude')?.addEventListener('click', () => { settings().tab = 'side'; save(); render(); });
     host.querySelector('.sd-toggle-director')?.addEventListener('click', () => { toggleMaster(); });
+    host.querySelector('.sd-transfer-story')?.addEventListener('click', () => { void openSliceImportDialog(); });
     // ★ 0.63.0：看原样交出去的那两条消息（system + user）
     host.querySelector('.sd-prompt-log-btn')?.addEventListener('click', () => { openPromptLog(); });
     host.querySelector('.sd-clear-story')?.addEventListener('click', () => { void clearStory(); });
@@ -7396,6 +7546,19 @@ function renderSetTab() {
     const t = (name) => `[name="${name}"]`;
     host.innerHTML = `
         <div class="sd-card">
+            <div class="sd-card-head">
+                <span class="sd-card-title">全局共享与跨卡迁移</span>
+                <span class="sd-chip ${s.globalStory ? 'is-ok' : ''}">${s.globalStory ? '全局共享中' : '按聊天独立'}</span>
+            </div>
+            <label class="sd-switch"><input name="global-story" type="checkbox"> <b>全局共享剧情状态</b>（跨角色卡 / 跨聊天共用同一份篇章、主线、细分、支线与章节史）</label>
+            <p class="sd-note">适合同一部剧情在<b>角色卡更新 / 换新卡</b>后无缝续玩：开启后切到新卡自动接续同一份故事导演内容，并自动对齐新聊天的楼层游标（不触发误回退）。关闭后恢复按聊天独立隔离，各聊天原有记录不会被删除。</p>
+            <div class="sd-row">
+                <button type="button" class="sd-btn sd-btn-primary sd-import-slice" title="从旧角色卡或已有聊天里一键复制整套故事导演状态到当前聊天（保留篇章、章表、主线拍与细分、支线、插曲、章节史与钉住要求）">从旧卡 / 其他聊天导入</button>
+                <button type="button" class="sd-btn sd-export-json" title="把当前故事导演完整主状态导出为 JSON（可复制或下载备份，支持跨浏览器迁移）">导出状态 JSON</button>
+                <button type="button" class="sd-btn sd-import-json" title="从导出的 JSON 文件或文本恢复故事导演状态到当前槽位">导入状态 JSON</button>
+            </div>
+        </div>
+        <div class="sd-card">
             <div class="sd-card-head"><span class="sd-card-title">自动化</span></div>
             <label class="sd-switch"><input name="auto-director" type="checkbox"> <b>总开关</b>（面板顶上的 ⏻，关掉＝只手动生成与采用，插件不再自己调模型）</label>
             <label class="sd-switch"><input name="auto-beat" type="checkbox"> 自动换拍（当前拍落了就进入下一拍）</label>
@@ -7524,6 +7687,19 @@ function renderSetTab() {
             if (key === 'showBubble' || key === 'bubbleSize' || key === 'bubbleIcon') ensureBubble();
         });
     };
+    const globalBox = host.querySelector(t('global-story'));
+    if (globalBox) {
+        globalBox.checked = !!s.globalStory;
+        globalBox.addEventListener('change', () => {
+            const want = globalBox.checked;
+            void setGlobalStoryMode(want).then((ok) => {
+                if (!ok) globalBox.checked = !!settings().globalStory;
+            });
+        });
+    }
+    host.querySelector('.sd-import-slice')?.addEventListener('click', () => { void openSliceImportDialog(); });
+    host.querySelector('.sd-export-json')?.addEventListener('click', () => { void openStoryJsonExportDialog(); });
+    host.querySelector('.sd-import-json')?.addEventListener('click', () => { void openStoryJsonImportDialog(); });
     bind('auto-director', 'autoDirector');
     bind('auto-beat', 'autoBeat');
     bind('auto-chapter', 'autoChapter');
@@ -8046,6 +8222,10 @@ async function clearStory() {
     s.story = {};                    // 计划整个清掉（0.26.0 起它住在插件里）
     s.run = JSON.parse(JSON.stringify(DEFAULT.run));
     s.run.chatId = chatKey();
+    const slotKey = activeSliceKey(s);
+    if (slotKey && isPlainObject(s.chats)) {
+        s.chats[slotKey] = { run: s.run, chapters: s.chapters, story: s.story };
+    }
     save();
     // MVU 那边只留 token 骨架：把它也复位，免得模型看到上一局留下的「本拍已落」
     const api = mvu();
@@ -8318,7 +8498,11 @@ function exposeDiagnostics() {
                         窗口秒: Math.round(toNumber(v?.ms, 0) / 1000),
                         上游的锅: Math.round(toNumber(v?.ms, 0)) >= PROVIDER_RETRY_BACKOFF,
                     })),
-                    档位: { 自动导演: settings().autoDirector, 自动定篇章: settings().autoEpic, 自动换章: settings().autoChapter, 基调: settings().tone },
+                    档位: { 自动导演: settings().autoDirector, 自动定篇章: settings().autoEpic, 自动换章: settings().autoChapter, 基调: settings().tone, 全局共享: !!settings().globalStory },
+                    存储槽位: settings().chatSliceKey || '',
+                    变量回填: landingByExtraModel() ? '额外模型解析' : '随正文输出',
+                    opSeen: !!settings().run.opSeen,
+                    lastLandedTurn: settings().run.lastLandedTurn ?? null,
                 };
             },
         };
@@ -8724,6 +8908,457 @@ function storyLogMarkdown() {
         chat: chatLabel(),
         now: new Date(),
     });
+}
+
+/** 构造可迁移 / 可备份的故事导演主状态快照（不含绑死旧聊天的楼层计时游标）。 */
+function buildStorySnapshot(slice = null, { label = '' } = {}) {
+    const s = settings();
+    const src = isPlainObject(slice) ? slice : { story: s.story, chapters: s.chapters, run: s.run };
+    const portableRun = {};
+    if (isPlainObject(src.run)) {
+        for (const key of PORTABLE_RUN_KEYS) {
+            if (src.run[key] !== undefined) portableRun[key] = src.run[key];
+        }
+    }
+    return JSON.parse(JSON.stringify({
+        format: 'story-director-snapshot',
+        schema: 1,
+        version: VERSION,
+        exportedAt: new Date().toISOString(),
+        label: label || (s.globalStory ? '全局共享槽位' : (chatLabel() || chatKey() || '')),
+        story: isPlainObject(src.story) ? src.story : {},
+        chapters: isPlainObject(src.chapters) ? src.chapters : {},
+        run: portableRun,
+    }));
+}
+
+/** 从 JSON 对象解析出可导入的 `{ story, chapters, run }` 载荷（兼容快照格式与直接传入 story 对象）。 */
+function extractSnapshotPayload(raw) {
+    if (!isPlainObject(raw)) return null;
+    if (isPlainObject(raw.story)) {
+        return {
+            story: JSON.parse(JSON.stringify(raw.story)),
+            chapters: isPlainObject(raw.chapters) ? JSON.parse(JSON.stringify(raw.chapters)) : {},
+            run: isPlainObject(raw.run) ? JSON.parse(JSON.stringify(raw.run)) : {},
+            label: String(raw.label || '').trim(),
+        };
+    }
+    if (isPlainObject(raw[NS])) {
+        return {
+            story: JSON.parse(JSON.stringify(raw[NS])),
+            chapters: isPlainObject(raw[NS].章节史) ? JSON.parse(JSON.stringify(raw[NS].章节史)) : {},
+            run: {},
+            label: '',
+        };
+    }
+    if (nsHasState(raw)) {
+        return {
+            story: JSON.parse(JSON.stringify(raw)),
+            chapters: isPlainObject(raw.章节史) ? JSON.parse(JSON.stringify(raw.章节史)) : {},
+            run: {},
+            label: '',
+        };
+    }
+    return null;
+}
+
+/**
+ * 把一份快照（来自其他聊天 / 旧卡 / JSON 导入）写入当前生效槽位，
+ * 并自动将楼层游标对齐到当前聊天，同时立即同步 MVU token 与主注入。
+ */
+async function applyImportedSlice(raw, { sourceLabel = '', quiet = false } = {}) {
+    const payload = extractSnapshotPayload(raw);
+    if (!payload) {
+        if (!quiet) toast('导入失败：无法识别的故事导演数据格式。', 'error');
+        return false;
+    }
+    const s = settings();
+    const nextRun = JSON.parse(JSON.stringify(DEFAULT.run));
+    for (const key of PORTABLE_RUN_KEYS) {
+        if (payload.run[key] !== undefined) nextRun[key] = JSON.parse(JSON.stringify(payload.run[key]));
+    }
+    const nextStory = payload.story;
+    migrateEpicKeys(nextStory);
+    const root = { [NS]: nextStory };
+    const main = mainOf(root);
+    const interlude = interludeChapterOf(root);
+    rebaseRunForCurrentChat(nextRun, {
+        key: chatKey(),
+        count: aiMessageCount(),
+        main,
+        interlude,
+    });
+    const nextChapters = isPlainObject(payload.chapters) ? payload.chapters : {};
+    s.story = nextStory;
+    s.chapters = nextChapters;
+    s.run = nextRun;
+    const slotKey = activeSliceKey(s) || s.chatSliceKey;
+    if (slotKey) {
+        if (!isPlainObject(s.chats)) s.chats = {};
+        s.chats[slotKey] = { run: s.run, chapters: s.chapters, story: s.story };
+        s.chatSliceKey = slotKey;
+        recordSliceMeta(s, slotKey);
+    }
+    failedKeys.clear();
+    save();
+    await pushTokens();
+    syncMainInjection();
+    if (!panel?.hidden) render();
+    if (!quiet) {
+        const epicTitle = String(unwrap(epicOf(root)[EP.title]) ?? '').trim();
+        const mainTitle = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
+        const summary = [epicTitle ? `《${epicTitle}》` : '', mainTitle ? `当前章「${mainTitle}」` : ''].filter(Boolean).join(' · ');
+        const fromText = sourceLabel || payload.label;
+        toast(`已导入故事导演状态${fromText ? `（来自：${fromText}）` : ''}${summary ? `：${summary}` : ''}，并已对齐当前聊天的楼层游标。`, 'success');
+    }
+    return true;
+}
+
+/** 列出当前已保存、包含剧情内容的全部聊天切片与全局槽位（供跨卡导入弹窗展示）。 */
+function listSavedStorySlices() {
+    persistChatSlice();
+    const s = settings();
+    const chats = isPlainObject(s.chats) ? s.chats : {};
+    const metaBox = isPlainObject(s.chatMeta) ? s.chatMeta : {};
+    const activeKey = activeSliceKey(s);
+    const items = [];
+    for (const [key, slice] of Object.entries(chats)) {
+        if (!sliceHasContent(slice)) continue;
+        const root = { [NS]: isPlainObject(slice.story) ? slice.story : {} };
+        const epic = epicOf(root);
+        const main = mainOf(root);
+        const beats = beatsOf(main);
+        const beatNow = currentBeat(main);
+        const chapters = epicChapters(epic);
+        const written = epicChapter(epic);
+        const meta = isPlainObject(metaBox[key]) ? metaBox[key] : {};
+        const fallbackName = key === GLOBAL_SLICE_KEY
+            ? '全局共享槽位'
+            : (() => {
+                const [owner = '', id = ''] = String(key).split('::');
+                const who = owner.startsWith('character:') ? decodeURIComponent(owner.slice('character:'.length)) : owner;
+                return [who, id].filter(Boolean).join(' · ') || key;
+            })();
+        items.push({
+            key,
+            isGlobal: key === GLOBAL_SLICE_KEY,
+            isCurrent: key === activeKey,
+            label: meta.label || fallbackName,
+            keyHint: key === GLOBAL_SLICE_KEY ? '全局共享槽位' : key,
+            epicTitle: String(unwrap(epic[EP.title]) ?? '').trim(),
+            epicProgress: chapters.length ? `${written}/${chapters.length} 章` : '',
+            chapterTitle: String(unwrap(main[MAIN_TITLE]) ?? '').trim(),
+            beatProgress: beats.length ? `第 ${Math.min(beatNow, beats.length)}/${beats.length} 拍` : '',
+            threadCount: listOf(root, '支线').length,
+            updatedAt: String(meta.updatedAt || ''),
+        });
+    }
+    items.sort((a, b) => {
+        if (a.isGlobal !== b.isGlobal) return a.isGlobal ? -1 : 1;
+        return String(b.updatedAt).localeCompare(String(a.updatedAt));
+    });
+    return items;
+}
+
+/**
+ * 切换「全局共享模式」（双模式：按聊天独立 <-> 全局共享）。
+ * - 开启时：若全局槽位为空且当前聊天有内容，自动把当前聊天搬进全局槽；若两者皆有内容则询问保留哪一份；
+ * - 关闭时：保留全局槽不删，切回当前聊天切片（若本聊天原本为空且全局有内容，可选择顺手复制一份到本聊天）。
+ */
+async function setGlobalStoryMode(want, { choice = null, quiet = false } = {}) {
+    const s = store();
+    ensureChatSlice(s);
+    const next = !!want;
+    if (!!s.globalStory === next) return true;
+    const currentChat = chatKey();
+    if (!isPlainObject(s.chats)) s.chats = {};
+    if (s.chatSliceKey) {
+        s.chats[s.chatSliceKey] = sliceFromSettings(s);
+        if (sliceHasContent(s.chats[s.chatSliceKey])) recordSliceMeta(s, s.chatSliceKey);
+    }
+
+    if (next) {
+        const localSlice = currentChat ? s.chats[currentChat] : null;
+        const globalSlice = s.chats[GLOBAL_SLICE_KEY];
+        const hasLocal = sliceHasContent(localSlice);
+        const hasGlobal = sliceHasContent(globalSlice);
+        let action = choice;
+        if (!action) {
+            if (!hasGlobal && hasLocal) {
+                action = 'copy-local';
+            } else if (hasGlobal && hasLocal && stableJson(localSlice.story) !== stableJson(globalSlice.story)) {
+                action = await storyDialog({
+                    title: '开启全局共享模式',
+                    body: '<p class="sd-dialog-note">全局共享槽位与当前聊天里<b>各自都有剧情计划</b>，请选择要保留哪一份作为全局共享内容（另一份仍留在原聊天切片里，不会丢失）：</p>',
+                    actions: [
+                        { label: '取消', result: null },
+                        { label: '沿用已有的全局内容', result: 'keep-global' },
+                        { label: '用当前聊天覆盖全局', kind: 'ok', result: 'copy-local' },
+                    ],
+                });
+                if (!action) return false;
+            } else {
+                action = 'keep-global';
+            }
+        }
+        if (action === 'copy-local' && hasLocal) {
+            s.chats[GLOBAL_SLICE_KEY] = JSON.parse(JSON.stringify(localSlice));
+            recordSliceMeta(s, GLOBAL_SLICE_KEY);
+        } else if (!isPlainObject(s.chats[GLOBAL_SLICE_KEY])) {
+            s.chats[GLOBAL_SLICE_KEY] = JSON.parse(JSON.stringify({ run: DEFAULT.run, chapters: {}, story: {} }));
+            armNow(s.chats[GLOBAL_SLICE_KEY].run);
+        }
+        s.globalStory = true;
+        applySliceToSettings(s, s.chats[GLOBAL_SLICE_KEY]);
+        const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
+        rebaseRunForCurrentChat(s.run, {
+            key: currentChat,
+            count: aiMessageCount(),
+            main: mainOf(root),
+            interlude: interludeChapterOf(root),
+        });
+        s.chats[GLOBAL_SLICE_KEY] = { run: s.run, chapters: s.chapters, story: s.story };
+        s.chatSliceKey = GLOBAL_SLICE_KEY;
+        save();
+        await pushTokens();
+        syncMainInjection();
+        if (!panel?.hidden) render();
+        if (!quiet) {
+            toast(action === 'copy-local'
+                ? '已开启全局共享，并将当前聊天的故事导演数据设为全局内容 —— 切换到更新后的角色卡也会直接沿用。'
+                : '已开启全局共享，当前正在使用全局共享的故事导演数据。', 'success');
+        }
+        return true;
+    }
+
+    // 关闭全局共享：切回当前聊天自己的切片（全局槽位保留不动）
+    const globalSlice = s.chats[GLOBAL_SLICE_KEY];
+    const localSlice = currentChat ? s.chats[currentChat] : null;
+    const hasGlobal = sliceHasContent(globalSlice);
+    const hasLocal = sliceHasContent(localSlice);
+    let action = choice;
+    if (!action && hasGlobal && !hasLocal && currentChat) {
+        action = await storyDialog({
+            title: '关闭全局共享模式',
+            body: '<p class="sd-dialog-note">当前聊天自己还没有独立的故事记录。是否把现在的全局故事状态顺手复制一份到当前聊天？</p>',
+            actions: [
+                { label: '取消', result: null },
+                { label: '不复制（保持空）', result: 'keep-local' },
+                { label: '复制一份到本聊天', kind: 'ok', result: 'copy-global' },
+            ],
+        });
+        if (!action) return false;
+    }
+    s.globalStory = false;
+    if (currentChat) {
+        if (action === 'copy-global' && hasGlobal) {
+            s.chats[currentChat] = JSON.parse(JSON.stringify(globalSlice));
+            recordSliceMeta(s, currentChat);
+        } else if (!isPlainObject(s.chats[currentChat])) {
+            s.chats[currentChat] = JSON.parse(JSON.stringify({ run: DEFAULT.run, chapters: {}, story: {} }));
+            armNow(s.chats[currentChat].run);
+        }
+        applySliceToSettings(s, s.chats[currentChat]);
+        const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
+        rebaseRunForCurrentChat(s.run, {
+            key: currentChat,
+            count: aiMessageCount(),
+            main: mainOf(root),
+            interlude: interludeChapterOf(root),
+        });
+        s.chats[currentChat] = { run: s.run, chapters: s.chapters, story: s.story };
+        s.chatSliceKey = currentChat;
+    }
+    save();
+    await pushTokens();
+    syncMainInjection();
+    if (!panel?.hidden) render();
+    if (!quiet) toast('已切换回「按聊天独立」模式（全局槽位数据仍保留，随时可再导入或重新开启）。', 'info');
+    return true;
+}
+
+/** 弹窗：从其他聊天 / 旧角色卡 / 全局槽位一键导入到当前聊天。 */
+async function openSliceImportDialog() {
+    const items = listSavedStorySlices();
+    const candidates = items.filter((item) => !item.isCurrent);
+    if (!candidates.length) {
+        toast('目前没有其他包含故事导演数据的旧聊天或全局槽位 —— 可以用「导出 / 导入状态 JSON」或先在旧卡上打开一次面板。', 'info');
+        return;
+    }
+    const body = document.createElement('div');
+    body.className = 'sd-epic-history';
+    const renderList = () => {
+        const nowItems = listSavedStorySlices().filter((item) => !item.isCurrent);
+        if (!nowItems.length) {
+            body.innerHTML = '<p class="sd-dialog-note">没有其他可导入的故事记录了。</p>';
+            return;
+        }
+        const rows = nowItems.map((item) => {
+            const when = item.updatedAt ? item.updatedAt.replace('T', ' ').slice(0, 16) : '时间未知';
+            const metaParts = [
+                item.epicTitle ? `篇章《${item.epicTitle}》${item.epicProgress ? `（${item.epicProgress}）` : ''}` : '无篇章',
+                item.chapterTitle ? `主线「${item.chapterTitle}」${item.beatProgress ? ` · ${item.beatProgress}` : ''}` : '主线未开篇',
+                item.threadCount ? `支线 ${item.threadCount} 条` : '',
+            ].filter(Boolean).join(' ｜ ');
+            return `<div class="sd-hist-item">
+                <div class="sd-hist-head">
+                    <b>${esc(item.label)}</b>
+                    <span class="sd-hist-meta">${esc(when)}</span>
+                </div>
+                <p class="sd-dialog-note" style="margin:4px 0">${esc(metaParts)}</p>
+                <p class="sd-hist-meta" style="margin:0 0 6px;word-break:break-all">${esc(item.keyHint)}</p>
+                <div class="sd-row">
+                    <button type="button" class="sd-btn sd-btn-primary" data-import-key="${esc(item.key)}">导入到当前</button>
+                    <button type="button" class="sd-btn sd-btn-danger" data-drop-key="${esc(item.key)}">删除记录</button>
+                </div>
+            </div>`;
+        }).join('');
+        body.innerHTML = `<p class="sd-dialog-note">选择要迁入的来源（会完整复制篇章、章表、大高潮、伏笔、既成事实、主线拍与细分、支线、插曲、章节史与钉住要求，并自动对齐当前聊天的楼层游标；<b>原来源记录不会被删除</b>）：</p>${rows}`;
+    };
+    renderList();
+    body.addEventListener('click', (event) => {
+        const importKey = event.target?.dataset?.importKey;
+        const dropKey = event.target?.dataset?.dropKey;
+        if (importKey) {
+            const s = settings();
+            const source = s.chats?.[importKey];
+            const label = s.chatMeta?.[importKey]?.label || importKey;
+            if (!source) { toast('找不到这份记录。', 'warning'); return; }
+            void applyImportedSlice(source, { sourceLabel: label }).then((ok) => {
+                if (ok) {
+                    try { body.closest('dialog')?.close(); } catch { /* ignore */ }
+                }
+            });
+            return;
+        }
+        if (dropKey) {
+            const ok = typeof window.confirm === 'function'
+                ? window.confirm('删除这条已保存的故事导演切片记录？删除后无法恢复（不影响当前聊天）。')
+                : true;
+            if (!ok) return;
+            const s = settings();
+            if (isPlainObject(s.chats)) delete s.chats[dropKey];
+            if (isPlainObject(s.chatMeta)) delete s.chatMeta[dropKey];
+            save();
+            toast('已删除该条旧切片记录。', 'info');
+            renderList();
+        }
+    });
+    await storyDialog({
+        title: `从旧卡 / 其他聊天导入（${candidates.length}）`,
+        body,
+        wide: true,
+        actions: [{ label: '关闭', result: null, kind: 'ok' }],
+    });
+}
+
+/** 弹窗：导出当前故事导演完整主状态为 JSON（可复制 / 下载 .json）。 */
+async function openStoryJsonExportDialog() {
+    const snap = buildStorySnapshot();
+    const jsonText = JSON.stringify(snap, null, 2);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+
+    const box = document.createElement('div');
+    box.className = 'sd-log-box';
+    const note = document.createElement('p');
+    note.className = 'sd-dialog-note';
+    note.textContent = '包含篇章、章表、大高潮、伏笔、既成事实、主线拍与细分、支线、插曲、章节史、篇章历史及钉住要求；可在更新后的角色卡或另一台设备上用「导入状态 JSON」一键恢复。';
+    const area = document.createElement('textarea');
+    area.className = 'sd-log-text';
+    area.readOnly = true;
+    area.rows = 14;
+    area.spellcheck = false;
+    area.value = jsonText;
+    const row = document.createElement('div');
+    row.className = 'sd-log-actions';
+
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'sd-btn';
+    copy.textContent = '复制 JSON';
+    copy.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(area.value);
+            toast('已复制 JSON 到剪贴板。', 'success');
+        } catch {
+            area.focus();
+            area.select();
+            toast('浏览器不让写剪贴板 —— 已经帮你选中，按 Ctrl+C 复制。', 'info');
+        }
+    });
+
+    const download = document.createElement('button');
+    download.type = 'button';
+    download.className = 'sd-btn sd-btn-primary';
+    download.textContent = '下载 .json';
+    download.addEventListener('click', () => {
+        const blob = new Blob([area.value], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `故事导演-状态备份-${stamp}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast('已导出状态 JSON。', 'success');
+    });
+
+    row.appendChild(copy);
+    row.appendChild(download);
+    box.appendChild(note);
+    box.appendChild(area);
+    box.appendChild(row);
+
+    await storyDialog({
+        title: '导出故事导演状态（JSON）',
+        body: box,
+        wide: true,
+        actions: [{ label: '关闭', kind: 'ok', result: true }],
+    });
+}
+
+/** 弹窗：从 JSON 文件或粘贴文本导入故事导演状态。 */
+async function openStoryJsonImportDialog() {
+    const box = document.createElement('div');
+    box.className = 'sd-log-box';
+    box.innerHTML = `<p class="sd-dialog-note">选择之前导出的 <code>.json</code> 备份文件，或直接粘贴 JSON 内容，导入到当前生效的${settings().globalStory ? '<b>全局共享槽位</b>' : '<b>当前聊天</b>'}（会自动对齐当前聊天的楼层游标）：</p>
+        <div class="sd-row"><input type="file" class="sd-json-file" accept=".json,application/json"></div>
+        <textarea class="sd-log-text" data-field="json" rows="12" spellcheck="false" placeholder="粘贴导出的 JSON 内容…"></textarea>`;
+    const fileInput = box.querySelector('.sd-json-file');
+    const area = box.querySelector('textarea[data-field="json"]');
+    fileInput?.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            if (area) area.value = String(reader.result || '');
+            toast(`已读取文件「${file.name}」，点击「导入」即可生效。`, 'info');
+        };
+        reader.readAsText(file, 'utf-8');
+    });
+    const res = await storyDialog({
+        title: '导入故事导演状态（JSON）',
+        body: box,
+        wide: true,
+        actions: [
+            { label: '取消', result: null },
+            { label: '导入并生效', kind: 'ok', result: 'import' },
+        ],
+    });
+    if (!res || res.action !== 'import') return false;
+    const text = String(res.fields?.json ?? area?.value ?? '').trim();
+    if (!text) { toast('还没有选择文件或粘贴 JSON 内容。', 'warning'); return false; }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        toast(`JSON 格式有误：${error?.message || error}`, 'error');
+        return false;
+    }
+    return applyImportedSlice(parsed, { sourceLabel: 'JSON 备份' });
 }
 
 /** 导出弹窗：一段只读 Markdown + 「复制 Markdown」/「下载 .md」。 */
@@ -9451,6 +10086,7 @@ function init() {
             // 每次切聊天都清零节奏，下一次心跳会立刻补发支线 + 插曲（两次真实模型调用）。
             const s = settings();
             if (s.run.chatId !== chatKey()) { s.run.chatId = chatKey(); save(); }
+            syncMainInjection();
             void ensureNamespace();
             injectWandEntry();          // 换聊天时菜单可能被 ST 重建过：顺手补一颗（幂等）
             window.setTimeout(() => { void evaluateDirector(); }, AFTER_MVU_DELAY);
