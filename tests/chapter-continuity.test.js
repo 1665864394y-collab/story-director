@@ -147,6 +147,11 @@ test('subdiv regeneration injects previous subdiv items and focusedStateBlock tr
     assert.ok(subdivSys.includes('旧第一段'));
     assert.ok(subdivSys.includes('旧第二段'));
     assert.ok(subdivSys.includes('执行用户要求与朱批的铁律'));
+    assert.ok(subdivSys.includes('【局面推进】'));
+    assert.ok(subdivSys.includes('【导演着墨】'));
+    assert.ok(subdivSys.includes('为什么会发生'));
+    assert.ok(subdivSys.includes('感情提升/关系拉扯的关键过程'));
+    assert.ok(!subdivSys.includes('一行一件事，和上面那几拍一个粒度'));
 
     Object.assign(f.context, { threadsState: () => [], interludesState: () => [], epicIsArchived: () => false });
     vm.runInContext(functionSource(f.source, 'focusedStateBlock'), f.context);

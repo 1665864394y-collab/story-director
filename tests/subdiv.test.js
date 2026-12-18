@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection, critiqueText,
+    subdivOf, subdivActive, subdivAdvance, subdivFromBlock, parseSubdivSegment, renderSubdivSection, critiqueText,
     subdivTable, subdivAt,
     SUBDIV, SUBDIV_TABLE, SD, MAIN_BEATS, MAIN_TITLE, MAIN_GOAL, KEY_BEAT,
 } from '../model.js';
@@ -163,4 +163,48 @@ test('解析「分析:」：存下来给导演看，但不进正文注入', () =
 
     const text = renderSubdivSection(mainOf(), { beat: 2, plan: out[SD.plan], items: out[SD.items], current: 1 }).lines.join('\n');
     assert.doesNotMatch(text, /一步写不完，因为得先试探/, '分析只给导演看，不注入正文');
+});
+
+test('parseSubdivSegment 与双层 renderSubdivSection：拆出局面推进与导演着墨，并兼容旧纯文本', () => {
+    const legacy = parseSubdivSegment('甲·她递茶');
+    assert.equal(legacy.plot, '甲·她递茶');
+    assert.equal(legacy.direction, '');
+
+    const dual = parseSubdivSegment('【局面推进】雨夜灯下，她借着换药把伤手递过来，等他主动接话。｜【导演着墨】这里要慢慢写详细：交代为什么借着换药试探，围绕涂药过程多写两人日常拌嘴与克制拉扯；此处是感情悄然升温的关键，不能一笔带过。');
+    assert.equal(dual.plot, '雨夜灯下，她借着换药把伤手递过来，等他主动接话。');
+    assert.match(dual.direction, /慢慢写详细/);
+    assert.match(dual.direction, /感情悄然升温的关键/);
+
+    const block = `分析: 把一次换药拆细，让每层楼有足够的日常暧昧与对话空间。
+标题: 雨夜换药与试探
+段: 共 2 段，从 1 连续编号
+1. 【局面推进】雨夜寒重，她翻出药盒却因左手不便迟迟打不开封蜡，只好望向他等他伸手。
+【导演着墨】①先写清药盒为何难开与寒意入骨的前因；②围绕开盒、试药多写日常逗趣与嘴硬对话，放慢动作过程；③这是感情靠近的前奏，不能一笔带过，停在等他回应处。
+2. 【局面推进】药膏涂开时指尖体温相触，她嘴上嫌苦却没抽手，反倒顺口问起旧约。｜【导演着墨】这里是最直接的情感拉扯重点，写透触碰瞬间的眼神与停顿余波。`;
+
+    const parsed = subdivFromBlock(block, { beat: 2, limit: 6 });
+    assert.equal(parsed[SD.items].length, 2);
+
+    const rendered = renderSubdivSection(mainOf(), {
+        beat: 2,
+        plan: parsed[SD.plan],
+        items: parsed[SD.items],
+        current: 1,
+    }).lines.join('\n');
+    assert.match(rendered, /<本轮这一拍>[\s\S]*她翻出药盒却因左手不便迟迟打不开封蜡[\s\S]*<\/本轮这一拍>/);
+    assert.doesNotMatch(rendered, /<本轮这一拍>[\s\S]*导演着墨[\s\S]*<\/本轮这一拍>/, '着墨要求放在 <本轮这一拍> 外部提示给正文模型');
+    assert.match(rendered, /【本段导演着墨与篇幅分配/);
+    assert.match(rendered, /先写清药盒为何难开与寒意入骨的前因/);
+    assert.doesNotMatch(rendered, /指尖体温相触/, '第 2 段仍不能泄漏');
+});
+
+test('subdivFromBlock 在只有 1 段且含分号和 ①② 枚举时也不会误拆', () => {
+    const block = `分析: 单段慢写。
+标题: 独处围炉
+1. 【局面推进】火塘余温将尽，她把半幅斗篷推过来留出空位。｜【导演着墨】①先把空间狭小与寒风渗入的前因写足；②围绕挡风多写对话和嘴硬找补；③写到身体微微靠拢即收笔。`;
+    const out = subdivFromBlock(block, { beat: 1, limit: 1 });
+    assert.equal(out[SD.items].length, 1);
+    const seg = parseSubdivSegment(out[SD.items][0]);
+    assert.match(seg.plot, /斗篷/);
+    assert.match(seg.direction, /③写到身体微微靠拢即收笔/);
 });

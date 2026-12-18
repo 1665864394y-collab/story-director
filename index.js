@@ -50,7 +50,7 @@ import {
     renderMainSection, renderThreadsSection, renderInterludeSection, renderContractSection, renderInjectionHeader,
     renderInterludeChapterSection, renderStoryLog, stripScriptChunks, transportErrorOf,
     // ★ 0.51.0：一拍写不完就细分（见 model.js 里 SUBDIV 那段说明）
-    SUBDIV, SD, subdivOf, subdivActive, subdivAdvance, subdivFromBlock, renderSubdivSection,
+    SUBDIV, SD, subdivOf, subdivActive, subdivAdvance, subdivFromBlock, parseSubdivSegment, renderSubdivSection,
     // ★ 0.52.0：可以提前把后面几拍也排好（按拍号存，到那一拍自动生效）
     SUBDIV_TABLE, subdivTable, subdivAt,
     chapterFromBlock, threadFromBlock, interludeFromBlock, interludeChapterFromBlock,
@@ -77,7 +77,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.71.0';
+const VERSION = '0.72.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2196,8 +2196,9 @@ function currentBeatLine() {
         const subdiv = subdivActive(main);
         if (subdiv) {
             const k = Math.min(subdiv.items.length, Math.max(1, Math.round(toNumber(subdiv.current, 1))));
-            const item = String(subdiv.items[k - 1] ?? '').trim();
-            return item ? `第 ${subdiv.beat} 拍 · 第 ${k}/${subdiv.items.length} 段：${item}` : '';
+            const rawItem = String(subdiv.items[k - 1] ?? '').trim();
+            const plot = typeof parseSubdivSegment === 'function' ? parseSubdivSegment(rawItem).plot : rawItem;
+            return plot ? `第 ${subdiv.beat} 拍 · 第 ${k}/${subdiv.items.length} 段：${plot}` : '';
         }
         const n = Math.max(1, Math.round(toNumber(currentBeat(main), 1)));
         const text = String(unwrap(beats[n - 1]) ?? '').trim();
@@ -3277,12 +3278,15 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
     const prevSubdiv = subdivAt(main, beat);
     const lines = [
         '你是「故事导演」的剧情设计师，为一个正在进行的角色扮演服务。',
-        '你的唯一任务：把**这一拍**展开成几段（一段 = 一层楼、一条回复的量），让这一步写得细、不赶。',
+        '你的唯一任务：把**这一拍**展开成几段（一段 = 一层楼、一条数千字正文回复的量），让这一步不仅写得细、不赶，而且每一段都能直接指导正文模型把戏肉写透。',
         '规则优先级：用户在本插件里明确提出的要求与朱批（最高优先，可调整这一拍的展开侧重、节奏甚至微调收口方式）> 近期对话的现实处境与既成事实 > 这一拍的原定目标与当前章定位 > 本提示词里的设计规则 > 角色卡与世界书里的既有设定（只能沿用、不能改写）。',
-        '执行用户要求与朱批的铁律：只要用户提了明确要求、倾向或朱批，就必须正面落实到新展开的各段中——即使它与这一拍原话或篇章默认安排不同，也一律以用户为准。若用户要求涉及 {{user}} 想走的路线或想发生的互动，不替他越权演完动作，而是把它转译成世界侧与 NPC 主动递出的舞台、动作或契机，绝不以“不许安排主角行为”或“原拍不是这么写的”为由忽略用户。',
-        '你不写正文，只交一份给叙事者照做的演出计划。',
+        '执行用户要求与朱批的铁律：只要用户提了明确要求、倾向或朱批，就必须正面落实到新展开的**每一段**中——即使它与这一拍原话或篇章默认安排不同，也一律以用户为准。若用户要求涉及 {{user}} 想走的路线或想发生的互动（例如多写日常暧昧、互相照顾、慢热对话或心理拉扯），不要只写一句简短事件例句敷衍，而要在世界侧递出契机，并把用户想要的方向写进每段的【导演着墨】，直接点名告诉写正文模型这一段哪里要放慢、哪里要多写。',
+        '你不写正文，只交一份给叙事者照做的细化分镜与导演着墨嘱托。',
         '',
         ...COMMON_RULES,
+        '⚠ 上述铁律在「细分」里的落地边界（防止写太干）：',
+        '- 「只设计走向，不写台词、不写露骨描写」指不替正文代写具体原话台词与露骨文本；**但在每段的【导演着墨】里，必须明确告诉正文模型要多写哪些对话话题、互动拉扯、前因过程与感情变化**。',
+        '- 「不许安排 {{user}} 的行为」严格约束【局面推进】（只写世界侧与 NPC 递出的处境、动作、反应与留白）；而在【导演着墨】里，允许并应当点名提醒正文模型“当 {{user}} 顺势回应或靠近时，重点写清角色因何动摇、动作过程如何慢慢展开、氛围如何升温”。',
         '',
     ];
 
@@ -3308,21 +3312,25 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
     // 样例按这次的段数生成（N 段就摆 N 条）
     const 数字 = ['一', '二', '三', '四', '五', '六'];
     const samples = Array.from({ length: budget }, (_, i) => (
-        `${i + 1}. 〔第${数字[i] || i + 1}段内容${i === 0 ? '：一层楼能演完的一个回合' : ''}〕`
+        `${i + 1}. 【局面推进】〔第${数字[i] || i + 1}段要推进的局面：由何契机引起 → 谁做了什么 → 停在哪个留给 {{user}} 接招的画面〕｜【导演着墨】〔直接点名正文模型怎么写慢写细：①这件事为什么发生与过程细节（不能一笔带过）；②围绕这件事多写哪些日常对话/试探/照料互动；③若属感情升温/关系推进节点请明确点出写透谁的感受与拉扯；④落实用户的具体要求，并写清停笔边界不越拍〕`
     ));
     lines.push(
-        '这一拍的要求：',
-        `- 写成 ${budget} 段（从 1 连续编号）。`,
-        '- 每段独占一行：「谁做了什么 → 于是局面变成什么样」；一行一件事，和上面那几拍一个粒度。',
-        '- 通常几段合起来完成这一拍，结果在**最后一段**收口，不无故提前兑现后面的拍；但如果用户的要求或朱批明确指定了不同的节奏、侧重点或微调方向，优先照用户要求执行。',
-        '- 前一段的结果是后一段的起点。',
-        '- 这一拍缺的细节、旁人的反应、必要的过渡，可以补进来 —— 它比一层楼细的地方就在这里。',
+        '这一拍的展开要求（核心：不要只写一句简短事件例子，要能撑起一整层数千字的正文而不越拍）：',
+        `- 写成 ${budget} 段（从 1 连续编号），每段必须采用**双层结构**：\`【局面推进】… ｜ 【导演着墨】…\`。`,
+        '- **【局面推进】写实且有留白**：写清前因契机、世界侧与 NPC 做了什么、推进到什么具体状态，并停在有实质互动空间的位置等 {{user}} 回应（不替 {{user}} 做决定）。',
+        '- **【导演着墨】直接向正文模型点名发力点（绝不能省略或写成泛泛套话）**：',
+        '  · **交代前因与慢写过程**：指明哪件事**为什么会发生**要写清楚，**发生的过程**必须一步一步写详细（环境/伤势/器物/空间限制如何推着人靠近或动手），严禁一句“一番收拾/忙活过后”一笔带过；',
+        '  · **加厚日常对话与相互照料**：围绕眼下这件事，点名正文模型可以多写哪些闲聊拌嘴、嘴硬找补、试探试问或彼此照料的来回互动；',
+        '  · **点名感情提升与氛围节点**：凡涉及日常暧昧、心防松动、肢体/气息靠近或心理纠结，必须明确告诉正文模型“**这里是感情提升/关系拉扯的关键过程，要放慢笔触把双方微动作、感官触动与内心反应写详细**”，同时叮嘱写到本段局面停稳即收笔，勿越过节拍；',
+        '  · **逐段兑现用户要求与朱批**：若用户明确说了想要什么（例如多一点日常暧昧、不一定要每天连续等），不要只在开头「分析」里复述一遍，要把具体写法落实到每一段对应的【导演着墨】里。',
+        '- **取材与衔接**：前一段的局面变化与情绪余韵是后一段的起点；不要为了凑天数硬排“第一日/第二日”机械流水账，优先挑最能承接用户要求与本拍核心变化的场景慢慢展开；通常在**最后一段**收口，不无故提前兑现后面的拍。',
+        `- **格式防错**：每段以 \`1.\` ~ \`${budget}.\` 起头，**段内不要再使用数字编号（如 \`1.\` / \`2.\` / \`一、\`）或另起编号行**；需要列点时用 \`① ② ③\` 串在同一段内即可。`,
         `- 整体节奏：${(INTENSITIES[s.intensity] || INTENSITIES.normal).label}。`,
         '',
         '按下面格式输出，标签原样照写，且**只输出一个区块**：',
         '',
         '<StorySubBeats>',
-        '分析: 〔这一拍要让人看到什么变化 / 分几段各交什么〕',
+        '分析: 〔这一拍要让人看到什么变化 / 如何围绕用户要求拆成几段、各段重点慢写什么〕',
         '标题: 〔展开成哪几段，一句话〕',
         `段: 共 ${budget} 段，从 1 连续编号`,
         ...samples,
@@ -4047,8 +4055,8 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
         thread: '请按上面的格式输出一个 <StoryThreads> 区块。',
         interlude: '请按上面的格式输出一个 <StoryInterludeChapter> 区块。',
         side: '请按上面的格式输出一个 <StoryInterlude> 区块。',
-        // ★ 0.51.0：一拍细化成几格；0.69.0：强化用户要求与朱批最高优先
-        subdiv: '请先逐条核对上方的「用户要求 / 倾向」与「朱批」（最高优先；若与上一版展开或原拍默认写法冲突，一律照用户要求改），再按上面的格式输出一个 <StorySubBeats> 区块。',
+        // ★ 0.51.0：一拍细化成几格；0.69.0 / 0.72.0：强化用户要求与朱批 + 双层「局面推进｜导演着墨」
+        subdiv: '请先逐条核对上方的「用户要求 / 倾向」与「朱批」（最高优先；若与上一版展开或原拍默认写法冲突，一律照用户要求改），确保每一段都同时写出「【局面推进】」与面向正文模型的「【导演着墨】」（写清前因过程、围绕当前事件多写日常对话互动、点名感情提升与放慢细节，让一层数千字正文有肉可写而不越过节拍），再按上面的格式输出一个 <StorySubBeats> 区块。',
         epic: taskOpts.epicMode === 'extend'
             ? (taskOpts.adjustCurrent
                 ? `请先逐条落实上方的「用户要求 / 倾向」与「朱批」（最高优先），严格保持第 1~${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0)))} 章一字不变；保持第 ${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0))) + 1} 章主干不变并微调其收尾「合」以顺畅引出第 ${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0))) + 2} 章；按新目标共 ${Math.max(1, Math.round(toNumber(taskOpts.targetChapters, chaptersPerEpic())))} 章统筹重排后续章节（同步协调大高潮章号、起承转合节奏与伏笔兑现，并对齐近期对话现实处境与五阶关系真实阶段），再按上面的格式输出一个 <StoryEpic> 区块。`
@@ -5355,11 +5363,10 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
     body.className = 'sd-subdiv-form';
     body.innerHTML = `
         <p class="sd-dialog-note">
-            <b>细分 = 先分析这一拍，再把它展开成几段</b>（一段 ≈ 一层楼）——
-            因为这一拍一层楼写太挤/太粗，所以撑开成 2~3 段，<b>允许补进新的细节、别人的反应与小波折</b>；
-            但结局还是这一拍要达成的那件事，走完最后一段这一拍照常落地，回到原来的拍表。
+            <b>细分 = 先分析这一拍，再把它展开成几段「局面推进 + 导演着墨」</b>（一段 ≈ 一层数千字正文）——
+            不是只写一句干巴巴的事件例子，而是同时告诉正文模型：<b>这一段发生什么、为什么发生、过程要怎么慢慢写细、围绕这件事多写哪些对话与日常暧昧/感情互动、写到哪里停手不越拍</b>；
+            走完最后一段这一拍照常落地，回到原来的拍表。
             <b>可以提前给还没到的拍排好</b>：演到那一拍会自动按它开场，不用停下来生成。
-            <br>⚠ 每段只写**「谁做了什么 → 局面变成什么样」**（跟拍一样短）；台词、细节、写多细，都交给正文模型。
         </p>
         ${beats.length ? `<label class="sd-dialog-field"><span>细分哪一拍</span>
             <select data-field="beat">${beatOptions}</select>
@@ -5368,11 +5375,11 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
         ${existing ? `<p class="sd-dialog-pin">📐 这一拍已经展开成 ${existing.items.length} 段${beat === cur ? `，正在演第 ${Math.min(existing.current, existing.items.length)} 段` : ''}；重新展开会把段号回到 1。${existing.plan ? `<br>上次的分析：${esc(existing.plan)}` : ''}</p>` : ''}
         <label class="sd-dialog-field">
             <span>你对这次展开的要求 / 倾向<b>（留空 = 让它自己分析着展开）</b></span>
-            <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 我要慢慢来：先写试探，再被挡回，最后才摊牌&#10;· 每一段都要有对方的一个动作，别全是心理活动&#10;· 可以加点环境与旁人的反应，但别把底牌提前掀了&#10;· 最后一段留个钩子，但别解释"></textarea>
+            <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 多一点日常暧昧与互相照顾的互动，每一段都要点名正文模型放慢写细&#10;· 这件事为什么发生、发生的过程要逐步写清楚，围绕它多写两人对话与内心拉扯&#10;· 这里是他们感情升温的关键过程，不能一笔带过，也不必每天连续凑流水账&#10;· 写完本段互动就停在留白处，不要抢跑越过这一拍"></textarea>
         </label>
         <label class="sd-dialog-field">
             <span>朱批 —— 上一版展开<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
-            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 三段都在原地打转，没有往前推&#10;· 第一段就把事办完了，后面两段是硬凑&#10;· 全是水，没有新东西进来&#10;· 跟这一拍没关系，写成了另一条线"></textarea>
+            <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 每段只写了个简短例子，撑不起几千字正文，模型写完直接越过节拍了&#10;· 没有点名哪里要写慢写细、哪里是感情提升关键，需要补上给正文模型的着墨要求&#10;· 不一定要按天连续着写，我要每一段都留足亲密暧昧和对话空间"></textarea>
         </label>
         <label class="sd-dialog-field"><span>展开成几段（1~6；默认 ${count}）</span>
             <input data-field="count" type="number" min="1" max="6" step="1" value="${esc(String(count))}">
@@ -7210,7 +7217,8 @@ function renderNowTab() {
             ${subdiv.plan ? `<p class="sd-note sd-dim">分析：${esc(subdiv.plan)}</p>` : ''}
             <ul class="sd-beats sd-subdiv">${subdiv.items.map((text, index) => {
                 const mark = index + 1 < subdivNow ? '✔' : (index + 1 === subdivNow ? '▶' : '·');
-                return `<li class="sd-beat ${index + 1 === subdivNow ? 'is-now' : ''}">${esc(`${mark} ${subdiv.beat}.${index + 1} ${text}`)}</li>`;
+                const seg = parseSubdivSegment(text);
+                return `<li class="sd-beat ${index + 1 === subdivNow ? 'is-now' : ''}">${esc(`${mark} ${subdiv.beat}.${index + 1} ${seg.plot}`)}${seg.direction ? `<span class="sd-subdiv-dir">导演着墨：${esc(seg.direction)}</span>` : ''}</li>`;
             }).join('')}</ul>` : '';
 
     const dupWarning = duplicateDirectorNotice();

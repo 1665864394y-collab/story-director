@@ -199,6 +199,23 @@ test('subdiv contract separates parent beat from current segment and clarifies e
     assert.ok(contract.includes('"/故事导演/主线/本拍已落"'));
 });
 
+test('dual-layer subdiv item exposes only plot event in extra-model <本轮这一拍> while keeping direction for story prose', () => {
+    const f = fixture({ extraModel: true });
+    f.seed();
+    f.run(`
+        settings().story.主线.细分表[2].格[0] = '【局面推进】巡夜弟子提灯掠过回廊，林师姐示意暂避偏殿。｜【导演着墨】这里要慢慢写详细，交代偏殿狭窄与彼此贴近时的日常斗嘴与心理拉扯，是感情升温关键。';
+        syncMainInjection();
+    `);
+    const beatLine = f.run('currentBeatLine()');
+    const contract = f.slots[f.run('SLOT.contract')];
+    const mainSlot = f.slots[f.run('SLOT.main')];
+    assert.ok(beatLine.includes('巡夜弟子提灯掠过回廊，林师姐示意暂避偏殿'));
+    assert.ok(!beatLine.includes('导演着墨'), 'extra-model <本轮这一拍> excludes prose-direction coaching');
+    assert.ok(contract.includes(`<本轮这一拍>${beatLine}</本轮这一拍>`));
+    assert.ok(mainSlot.includes('【本段导演着墨与篇幅分配'), 'main prose injection includes full director coaching');
+    assert.ok(mainSlot.includes('感情升温关键'));
+});
+
 test('globalStory mode seamlessly shares state across updated character cards without false rollback', async () => {
     const f = fixture({ extraModel: true });
     f.seed();

@@ -2646,6 +2646,28 @@ export function subdivAdvance(sd) {
 }
 
 /**
+ * 拆开单条细分里的「局面推进（可验证事件）」与「导演着墨（给正文模型的写法/节奏/感情嘱托）」。
+ * - 兼容 0.72.0 新双层格式（`【局面推进】… ｜ 【导演着墨】…`）与老格式纯文本；
+ * - 这样 `<本轮这一拍>` 与额外模型只盯「局面推进」是否发生，而写正文模型能单独看到完整着墨要求。
+ */
+export function parseSubdivSegment(raw) {
+  const full = String(unwrap(raw) ?? '').trim();
+  if (!full) return { plot: '', direction: '', full: '' };
+  const dirMatch = full.match(/(?:\s*[｜|]\s*|\s+|^)(?:【(?:导演着墨|导演嘱托|着墨要求|着墨与节奏|写作指导)[：:]?】|(?<=^|\n|\s*[｜|]\s*)(?:导演着墨|导演嘱托|着墨要求|着墨与节奏)[：:])\s*([\s\S]*)$/);
+  const stripPlotTag = (text) => String(text ?? '')
+    .replace(/^\s*【(?:局面推进|局面与推进|场景推进|场景与推进|本段推进)[：:]?】\s*/, '')
+    .replace(/\s*[｜|]\s*$/, '')
+    .trim();
+  if (!dirMatch) {
+    return { plot: stripPlotTag(full) || full, direction: '', full };
+  }
+  const before = full.slice(0, dirMatch.index);
+  const plot = stripPlotTag(before) || full;
+  const direction = String(dirMatch[1] ?? '').replace(/^[：:]\s*/, '').trim();
+  return { plot, direction, full };
+}
+
+/**
  * 解析神谕给的 `<StorySubBeats>` 区块。
  *
  * 格式（与其它设计任务一致：标题 + 编号条）：
@@ -2706,14 +2728,22 @@ export function renderSubdivSection(main, rawSd, { banUserAction = true, maxItem
   const items = (Array.isArray(sd.items) ? sd.items : []).slice(0, Math.max(1, maxItems));
   const count = items.length;
   const current = Math.min(count, Math.max(1, Math.round(toNumber(sd.current, 1))));
+  const seg = parseSubdivSegment(items[current - 1]);
 
   lines.push(`【主线 · 第 ${beatNo} 拍（展开成 ${count} 段）】`);
   if (title || arc) lines.push(`本章：${[arc, title].filter(Boolean).join(' · ')}　（第 ${beatNo} 拍 / 共 ${total} 拍）`);
   if (goal) lines.push(`章目标（整章走完才算，本段不等于章目标）：${goal}`);
   if (parent) lines.push(`这一拍要达成的事（本段仍朝它走，最后一段收口）：${parent}`);
-  lines.push('这几段是**同一拍的展开**：把这一拍写细、写够 —— 不是新增的拍，也不是另一条线。为此**可以补进新的细节、别人的反应与小波折**，但结局不能变、也不许越过这一拍。走完最后一段，这一拍照常算落地，接着才是本章的下一拍。');
+  lines.push('这几段是**同一拍的展开**：把这一拍写细、写够 —— 不是新增的拍，也不是另一条线。为此**可以补进新的细节、日常互动、别人的反应与小波折**，但结局不能变、也不许越过这一拍。走完最后一段，这一拍照常算落地，接着才是本章的下一拍。');
   lines.push(`<${CURRENT_BEAT_TAG}>本轮是第 ${beatNo} 拍的第 ${current}/${count} 段：`);
-  lines.push(`　▶ ${beatNo}.${current} ${items[current - 1]}</${CURRENT_BEAT_TAG}>`);
+  lines.push(`　▶ ${beatNo}.${current} ${seg.plot}</${CURRENT_BEAT_TAG}>`);
+  if (seg.direction) {
+    lines.push(
+      '【本段导演着墨与篇幅分配（给写正文模型 —— 务必照此放慢写细，不可一笔带过）】',
+      `　${seg.direction}`,
+      '　⚠ 请把上面点出的前因缘由、具体过程、人物对话与情绪/感情拉扯一笔一笔写透；**写完本段【局面推进】的停顿处就收笔**，不要因为字数长就顺势越过本段去抢演后面的段或下一拍。',
+    );
+  }
   if (current > 1) lines.push(`前面 ${current - 1} 段已经演过了（**不要重演**；它们造成的局面是既成事实）。`);
   if (count > current) lines.push(`⚠ **后面那 ${count - current} 段还没到，不要抢演** —— 一段演完就照下面写回报。`);
   else lines.push('⚠ 这是这一拍的最后一段：**把这一拍收在它要达成的结果上**（不是只写个开头），写进正文之后再回报。');
