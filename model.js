@@ -415,6 +415,214 @@ export function critiqueText(raw, kind = 'epic') {
           : '这一章的主线（拍列表）';
   return `=== 用户对上一版${what}的**朱批**（新的一版必须照它改，不要只是换个说法）===\n${text}`;
 }
+
+/** 绯慕浓度三档（点缀 / 均衡 / 浓郁）。 */
+export const FEIMU_LEVELS = Object.freeze({
+  light: '点缀',
+  balanced: '均衡',
+  rich: '浓郁',
+});
+
+/** 归一化风味开关对象（兼容空值、老存档与弹窗字段）。 */
+export function normalizeStyleFlags(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const level = typeof src.feimuLevel === 'string' && Object.prototype.hasOwnProperty.call(FEIMU_LEVELS, src.feimuLevel)
+    ? src.feimuLevel
+    : 'balanced';
+  return {
+    weilan: Boolean(src.weilan),
+    feimu: Boolean(src.feimu),
+    feimuLevel: level,
+  };
+}
+
+/** 是否启用了至少一项风味开关。 */
+export function hasStyleFlags(raw) {
+  const s = normalizeStyleFlags(raw);
+  return s.weilan || s.feimu;
+}
+
+/** 风味开关的短摘要（给 UI 提示条与日志展示）。 */
+export function styleFlagsSummary(raw) {
+  const s = normalizeStyleFlags(raw);
+  const parts = [];
+  if (s.weilan) parts.push('微澜日常');
+  if (s.feimu) parts.push(`绯慕·${FEIMU_LEVELS[s.feimuLevel]}`);
+  return parts.join(' + ');
+}
+
+/** 弹窗内实时提示：告诉用户在当前层级下，勾选的风味具体怎么发力。 */
+export function styleFlavorHint(raw, task = 'chapter') {
+  const s = normalizeStyleFlags(raw);
+  if (!s.weilan && !s.feimu) return '';
+  const levelLabel = FEIMU_LEVELS[s.feimuLevel];
+  const hints = [];
+  if (s.weilan) {
+    if (task === 'subdiv') hints.push('微澜（细拍）：启用人物唯一性检验与 7 维日常取材（反差、旧事回响、私下认真等），并在【导演着墨】里点名用小动作和反差慢写、段尾留可接的话茬');
+    else if (task === 'epic') hints.push('微澜（篇章）：不破坏主线起承转合，在过渡、蓄力与余波章里给生活气息、旧诺回响与人物反差留出呼吸空间');
+    else if (task === 'interlude') hints.push('微澜（间章）：把两条主线间的喘息写成人物私人生活、共同经历或旧事回响，展示正事之外鲜活的一面');
+    else if (task === 'thread') hints.push('微澜（支线）：做成带反差、小秘密或私下努力的生活侧线，仍守住单一落点、一两拍收束');
+    else if (task === 'side') hints.push('微澜（插曲）：写成轻巧的人物反差/旧事回响小切片，留有余味不推主线');
+    else hints.push('微澜（本章）：守住每拍简练提纲，优先用日常反差、旧事回响、立场互换或小信息差来切入，避免生硬冲突');
+  }
+  if (s.feimu) {
+    if (task === 'subdiv') hints.push(`绯慕·${levelLabel}（细拍）：按当前实际关系阶段自然切入暧昧互动（不靠跌倒/下雨/强行同房），在【导演着墨】里写透距离拉近与嘴硬试探，段尾留活口`);
+    else if (task === 'epic') hints.push(`绯慕·${levelLabel}（篇章）：咬合五阶关系节奏，把感情弧光排进各章起承转合（埋偏爱→风波松防→余波跃升），不强行跳级`);
+    else if (task === 'interlude') hints.push(`绯慕·${levelLabel}（间章）：围绕心动切片、独处契机、共同生活小习惯或化解误会展开，留足可回应的余温`);
+    else if (task === 'thread') hints.push(`绯慕·${levelLabel}（支线）：写成可持续推进的感情羁绊/试探侧线，与主线互相牵引且不抢当前主线拍`);
+    else if (task === 'side') hints.push(`绯慕·${levelLabel}（插曲）：聚焦轻巧心动瞬间、细小偏爱或嘴硬反差，保留退让与回应空间`);
+    else hints.push(`绯慕·${levelLabel}（本章）：让感情拉扯与本章目标、行动后果或意外邀约交织，不替主角把表白或定情写死`);
+  }
+  if (s.weilan && s.feimu) hints.push('双开协同：把暧昧心动藏进生活反差、旧事回响与拌嘴照料之中（慢热日常/恋爱喜剧感）。');
+  return hints.join('；');
+}
+
+/**
+ * ★ 0.73.0：按任务层级分档生成「微澜日常」与「绯慕模式」的专属提示词块。
+ *
+ * 架构原则：共用内核（人物唯一性、反空壳日常、反烂俗亲密套路、边界留白）+ 按 4 种粒度
+ * （细拍 / 本章节拍 / 间章支线插曲 / 篇章）分别改写落笔方式，避免大粒度写散、小粒度写空。
+ *
+ * @param {object|null|undefined} raw `{ weilan, feimu, feimuLevel }`
+ * @param {'subdiv'|'chapter'|'interlude'|'thread'|'side'|'epic'} task
+ * @param {{ budget?: number }} [opts]
+ * @returns {string}
+ */
+export function styleDirectiveBlock(raw, task = 'chapter', opts = {}) {
+  const s = normalizeStyleFlags(raw);
+  if (!s.weilan && !s.feimu) return '';
+  const summary = styleFlagsSummary(s);
+  const budget = Math.max(0, Math.round(Number(opts?.budget) || 0));
+  const lines = [
+    `=== 额外风味指令（用户勾选：${summary}；与上方手写要求共同生效，若与手写要求或朱批冲突，一律以手写要求与朱批为准）===`,
+  ];
+
+  if (s.weilan) {
+    lines.push(
+      '【微澜日常 · 共用内核】',
+      '- 人物唯一性检验：落笔前自查“把角色换成别人，这件事是否依然完全成立？”如果是，必须补上只属于这个人的小习惯、口头禅、被珍惜的物件、随口赌约、嘴硬反差或前文旧约。',
+      '- 拒绝空壳日常：吃饭、散步、赶路、休整只有带来具体的人物反差、信息差、关系微澜或互动抓手时才写；删去只有天气、敲门、纯走流程的空壳流水账。',
+    );
+    if (task === 'subdiv') {
+      lines.push(
+        '【微澜 · 细拍专属落笔】',
+        '- 善用以下 7 类日常切入维度按需组合（不必逐项套用），让每一段都鲜活且值得记住：',
+        '  · 反差与立场交换：可靠的人遇上不擅长的小事，平时照顾别人的人忽然成了被照顾的一方（保留人物的能力与尊严）；',
+        '  · 巧合与信息差：各自周密的安排刚好撞在一起，或旁人对一句玩笑另有理解（误会有可辨认来由，不靠全员迟钝拖长）；',
+        '  · 小小的恶趣味：刚夸下的海口突然要兑现，想捉弄人反先露破绽，两人共同守住无伤大雅的小秘密；',
+        '  · 旧事回响：随口提过的喜好被人记住、旧物有了新用处、过去的善意换来别出心裁的回礼（仅回收前文确有其事的细节）；',
+        '  · 私人生活：有人为小事认真准备、私下练习、期待认可却不好开口；',
+        '  · 共同经历：地方风俗、临时搭档、一起制作或收拾某件小事、分享习惯；',
+        '  · 情绪微澜：轻微吃醋、暗自得意、疲惫时获得体谅、寻常动作透露出关系已悄悄改变。',
+        '- 写入每段【导演着墨】：明确嘱托正文模型用人物的小动作、说话习惯与反差把过程写慢写细；段尾留一句可接的话或一个可回应的细节，顺接段尾留活口，不强行打断正事。',
+      );
+    } else if (task === 'epic') {
+      lines.push(
+        '【微澜 · 篇章专属落笔】',
+        '- 绝不破坏整部主线的起承转合与大高潮，而是把控整部篇章的叙事基调与呼吸感：',
+        '- 在起承过渡、大高潮前的蓄力以及大高潮后的余波章中，刻意为生活气息、旧物/旧诺回响与同伴反差留出结构位置，避免整部戏从头打到尾、只剩阴谋与危机。',
+      );
+    } else if (task === 'interlude') {
+      lines.push(
+        '【微澜 · 间章专属落笔】',
+        '- 把两条主线之间的喘息写成人物的私人生活、共同经历、旧事回响或可爱反差，让玩家看到正事之外鲜活的人物切面；',
+        '- 轻松温暖为主，顺手递出生活感与人情温度，绝不喧宾夺主或另起沉重主线。',
+      );
+    } else if (task === 'thread') {
+      lines.push(
+        '【微澜 · 支线专属落笔】',
+        '- 把这条支线的切口做成带人物反差、小秘密、旧事回响、私下努力或地方风俗的生活侧线；',
+        '- 仍严格守住支线定位（只给主线一个明确落点、一两拍收束），不要写成第二条苦大仇深的主线。',
+      );
+    } else if (task === 'side') {
+      lines.push(
+        '【微澜 · 插曲专属落笔】',
+        '- 写成轻巧鲜活的人物反差、旧事回响或意外小巧合切片，一两个画面留足余味与可回应的话茬，不推进主线。',
+      );
+    } else {
+      lines.push(
+        '【微澜 · 本章节拍专属落笔】',
+        '- 严格守住每拍 1~2 句（约 40~90 字）的简练提纲粒度，不要把节拍写散成碎碎念小作文；',
+        '- 改为调整拍的切入角度与调性：优先用日常反差、旧事回响、立场互换、小信息差或共同小事来驱动局面推进，在严肃正事之间留出生活气息与人物温度，不强塞生硬冲突。',
+      );
+    }
+  }
+
+  if (s.feimu) {
+    const level = s.feimuLevel;
+    const levelLabel = FEIMU_LEVELS[level];
+    lines.push(
+      `【绯慕模式 · ${levelLabel} · 共用内核】`,
+      '- 反烂俗套路：明确禁止动不动靠“跌倒、下雨、强行同房、失智/强迫”硬凑亲密；距离的改变必须有合乎当下场景与人物性格的真实来源。',
+      '- 边界与留白：主动接近应有角色自己的理由，允许嘴硬、试探、不同反应与拒绝；尊重人物独立意愿与关系边界，绝不替 {{user}} 答应、回应或承诺，一次心动可以很短，始终保留回应、退让或顺势更进一步的空间。',
+      '- 按当前实际关系阶段选切入点（绝不脱离前文越级强推）：',
+      '  · 初识：因共同兴趣、临时搭档、错开日程或一项难题相遇，双方各有来意，留一个值得再见的细节；',
+      '  · 熟人：打趣、被记住的喜好、刻意留座、旁人误解、分享私人爱好、意外撞上的小惊喜；',
+      '  · 有好感：主动邀约、并肩照应、肢体距离借场景自然拉近，允许好胜的人嘴硬、爱调侃的人忽然认真；',
+      '  · 暧昧期：借玩笑问出在意的事、因分别/错过/微妙吃醋或旁人打趣重新看待彼此，既有关系也可从共同生活新习惯、修复误会与未来安排继续生长；',
+      '  · 对手/张力关系：从欣赏实力、价值碰撞或意外默契起步，保留各自立场。',
+    );
+    if (task === 'subdiv') {
+      const ratio = level === 'light'
+        ? (budget > 1 ? `本拍共 ${budget} 段中，仅安排 1 段顺带穿插细小偏爱或无意心动，其余段保持原拍重心` : '本拍仅顺带点缀一笔细小偏爱或无意心动，不改变原拍重心')
+        : level === 'rich'
+          ? (budget > 1 ? `本拍共 ${budget} 段中，多数或全部段均以感情互动、暧昧拉扯与亲密氛围为核心展开` : '本拍以感情互动、暧昧拉扯与亲密氛围为核心充分写透')
+          : (budget > 1 ? `本拍共 ${budget} 段中，约半数段（约 ${Math.max(1, Math.round(budget * 0.5))} 段）明确承载暧昧互动与关系升温，其余段自然推进原拍局面` : '本拍将原拍推进与暧昧互动并重展开');
+      lines.push(
+        '【绯慕 · 细拍专属落笔】',
+        `- 浓度配比（${levelLabel}）：${ratio}（若当下情境或人选确实不适合，以自然剧情补足，不硬塞）。`,
+        '- 写入【导演着墨】：明确点名正文模型写透距离因何场景拉近、双方微动作与感官触动、嘴硬找补与心防松动的过程；同时严守段尾留活口，把尾巴停在气氛犹温、人还清醒的开放瞬间，交由 {{user}} 顺势继续或由下一段按需衔接。',
+      );
+    } else if (task === 'epic') {
+      const epicRatio = level === 'light'
+        ? '感情线作为主线暗流陪衬：在合适章节埋下偏爱、照应与心动伏笔，不喧宾夺主。'
+        : level === 'rich'
+          ? '感情升温与关系考验作为整部篇章的核心驱动力之一：多数章节都让情节推进与人物关系拉扯紧密绑定、层层递进。'
+          : '剧情主线与感情线双线并进、互相牵引：前段埋下偏爱与试探，中段借共历风波松动心防，后段在余波中落定情感跨越。';
+      lines.push(
+        '【绯慕 · 篇章专属落笔】',
+        `- 浓度定位（${levelLabel}）：${epicRatio}`,
+        '- 与五阶关系锁协同：仍尊重当前真实起始关系与「单部最多跨 1 阶」的节奏底线（除非上方用户手写要求明确要快速升温），把原本容易被主线挤到边角的感情弧光正式排进各章的起承转合中，自然生长、不强行降智跳级。',
+      );
+    } else if (task === 'interlude' || task === 'side') {
+      const gapRatio = level === 'light'
+        ? '在日常画面中顺带点缀一处细小偏爱、被记住的习惯或短暂心动。'
+        : level === 'rich'
+          ? '以心动切片、独处契机、亲密照应、共同生活小习惯或化解误会为主轴，把暧昧氛围铺足。'
+          : '日常呼吸与情感互动并重，借轻松相处递出自然的独处契机、试探与心防松动。';
+      lines.push(
+        `【绯慕 · ${task === 'interlude' ? '间章' : '插曲'}专属落笔】`,
+        `- 浓度定位（${levelLabel}）：${gapRatio}保留可接续、可退让的余温，不把关系结果写死。`,
+      );
+    } else if (task === 'thread') {
+      const threadRatio = level === 'light'
+        ? '在主线服务落点之外顺带添一笔人物私心、偏爱或微妙试探。'
+        : level === 'rich'
+          ? '直接写成一条围绕关系试探、偏爱护短、旧情/误会化解或双向奔赴的感情羁绊支线，与主线互相牵引。'
+          : '让这条支线兼顾主线落点与人物感情拉扯（合作、护短、试探或意外邀约），一两拍收束且留有余韵。';
+      lines.push(
+        '【绯慕 · 支线专属落笔】',
+        `- 浓度定位（${levelLabel}）：${threadRatio}不抢主线当下那一拍的戏。`,
+      );
+    } else {
+      const chapRatio = level === 'light'
+        ? (budget > 1 ? `本章 ${budget} 拍中留 1 拍情感点睛，其余拍按常规推进` : '本章顺带留一笔情感点睛，不喧宾夺主')
+        : level === 'rich'
+          ? '感情互动、试探拉扯与关系变化直接作为本章核心主轴之一，多数拍都与情感推进交织'
+          : (budget > 1 ? `本章 ${budget} 拍中约半数拍（约 ${Math.max(1, Math.round(budget * 0.5))} 拍）交织关系升温、意外邀约或立场碰撞下的心防松动` : '本章将正事推进与感情拉扯并重交织');
+      lines.push(
+        '【绯慕 · 本章节拍专属落笔】',
+        `- 浓度配比（${levelLabel}）：${chapRatio}（仍严格守住每拍 1~2 句简练提纲，不写小作文）。`,
+        '- 让感情拉扯与本章目标、行动后果、意外邀约或立场碰撞自然交织，遇表白、定情或亲密升级等关键节点一律停在开放路口，绝不替 {{user}} 把关系结果写死。',
+      );
+    }
+  }
+
+  if (s.weilan && s.feimu) {
+    lines.push('【微澜 × 绯慕协同】两者同时开启时，把暧昧与心动藏进生活反差、旧事回响与拌嘴照料之中（偏恋爱喜剧 / 慢热日常拉扯感），甜而不腻、自然流动。');
+  }
+  return lines.join('\n');
+}
 /**
  * ★ **章表**：这个篇章由几章组成、每一章讲什么。
  *

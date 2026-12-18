@@ -37,6 +37,7 @@ import {
     EPIC, EP, emptyEpic, epicOf, epicStarted, migrateEpicKeys, epicChapters, epicMovements, epicClimax,
     epicChapterCount, epicFinished, epicHooks, epicChapter, renderEpicSection, epicFromBlock, epicAskText, userAskText,
     critiqueText,
+    FEIMU_LEVELS, normalizeStyleFlags, hasStyleFlags, styleFlagsSummary, styleFlavorHint, styleDirectiveBlock,
     TONES, toneOf, toneOptions, toneDirective,
     KEY_BEAT, KEY_BEAT_DONE, KEY_CHAPTER_DONE, KEY_READY, KEY_REVIEW, KEY_REVIEW_NOTE,
     REVIEW_PASS, REVIEW_STATES, REVIEW_MAX_RETRY, REVIEW_TAG, REVIEW_NOTE_TAG, SELF_CHECK_TAG,
@@ -77,7 +78,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.72.1';
+const VERSION = '0.73.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -514,11 +515,15 @@ const DEFAULT = {
          *   · chapterPin —— 跟**这一章**走；章名一变就自动清（下一章不该继承上一章的要求）。
          */
         epicPin: '',
+        epicStylePin: null,
         chapterPin: '',
+        chapterStylePin: null,
         chapterPinFor: '',
         // ★ 0.33.0：支线 / 插曲也有自己的钉住要求（以前它们会错拿章节那份 —— 串味）。
         threadPin: '',
+        threadStylePin: null,
         interludePin: '',
+        interludeStylePin: null,
         /**
          * ★ 0.50.0：「间章」（与主线互斥的那一幕）也有自己的钉住要求。
          *
@@ -527,6 +532,7 @@ const DEFAULT = {
          * 生命周期同 chapterPin：跟**这一段间章**走，间章标题一变就自动清（见 syncGapPin）。
          */
         gapPin: '',
+        gapStylePin: null,
         gapPinFor: '',
         /**
          * ★ 0.50.0：刚在弹窗里钉了间章要求、还没生成出那一段 → true。
@@ -738,8 +744,9 @@ function recordSliceMeta(s, sliceKey) {
  */
 const PORTABLE_RUN_KEYS = [
     'mode', 'focusBeat', 'focusInterlude',
-    'epicPin', 'chapterPin', 'chapterPinFor', 'threadPin', 'interludePin',
-    'gapPin', 'gapPinFor', 'gapPinPending',
+    'epicPin', 'epicStylePin', 'chapterPin', 'chapterStylePin', 'chapterPinFor',
+    'threadPin', 'threadStylePin', 'interludePin', 'interludeStylePin',
+    'gapPin', 'gapStylePin', 'gapPinFor', 'gapPinPending',
     'retiredEpics', 'epicHistory', 'discardedEpicKeepRounds',
     'chapterId', 'reviewStrikes', 'reviewStrikesFor', 'epicRewroteFor',
     'lastInterlude', 'closedChapter', 'auditedFor', 'lastAudit',
@@ -2775,69 +2782,99 @@ function pinnedAskText(task) {
     return String(s.run.chapterPin || '').trim();
 }
 
-/** 间章换了（标题变了）→ 自动清掉上一段间章钉住的要求（并保存）。 */
+/** 用户钉住的风味开关（微澜日常 / 绯慕模式），生命周期与对应文本钉完全同步。 */
+function pinnedStyleFlags(task) {
+    const s = settings();
+    if (task === 'epic') return normalizeStyleFlags(s.run.epicStylePin);
+    if (task === 'thread') return normalizeStyleFlags(s.run.threadStylePin);
+    if (task === 'side') return normalizeStyleFlags(s.run.interludeStylePin);
+    if (task === 'interlude') { syncGapPin(); return normalizeStyleFlags(s.run.gapStylePin); }
+    if (task === 'subdiv') return normalizeStyleFlags(null);
+    syncChapterPin();
+    return normalizeStyleFlags(s.run.chapterStylePin);
+}
+
+/** 间章换了（标题变了）→ 自动清掉上一段间章钉住的要求与风味开关（并保存）。 */
 function syncGapPin() {
     const s = settings();
-    if (!s.run.gapPin) return false;
+    if (!s.run.gapPin && !hasStyleFlags(s.run.gapStylePin)) return false;
     // 正等着生成那一段（弹窗刚钉下的）—— 这会儿标题还没变，不该清。
     if (s.run.gapPinPending) return false;
     const title = String(unwrap(interludeChapterOf(rootOf())[IL.title]) ?? '').trim();
     if (s.run.gapPinFor === title) return false;
     s.run.gapPin = '';
+    s.run.gapStylePin = null;
     s.run.gapPinFor = '';
     save();
     console.info('[故事导演] 间章换了，已清掉上一段间章钉住的要求。');
     return true;
 }
 
-/** 章名变了 → 自动清掉上一章钉住的要求（并保存）。 */
+/** 章名变了 → 自动清掉上一章钉住的要求与风味开关（并保存）。 */
 function syncChapterPin() {
     const s = settings();
-    if (!s.run.chapterPin) return false;
+    if (!s.run.chapterPin && !hasStyleFlags(s.run.chapterStylePin)) return false;
     const title = String(unwrap(mainState()[MAIN_TITLE]) ?? '').trim();
     if (s.run.chapterPinFor === title) return false;
     s.run.chapterPin = '';
+    s.run.chapterStylePin = null;
     s.run.chapterPinFor = '';
     save();
     console.info('[故事导演] 章名变了，已清掉上一章钉住的要求。');
     return true;
 }
 
-/** 这一份要求该钉到哪：'epic' 还是 'chapter'。 */
-function pinAsk({ task = 'chapter', ask = '' } = {}) {
+/** 这一份要求（文字 + 可选风味开关）该钉到哪一层。 */
+function pinAsk({ task = 'chapter', ask = '', style = null } = {}) {
     const s = settings();
     const text = String(ask || '').trim();
-    if (!text) return false;
+    const normStyle = hasStyleFlags(style) ? normalizeStyleFlags(style) : null;
+    if (!text && !normStyle) return false;
     if (task === 'epic') {
         s.run.epicPin = text;
+        s.run.epicStylePin = normStyle;
     } else if (task === 'thread') {
         s.run.threadPin = text;
+        s.run.threadStylePin = normStyle;
     } else if (task === 'side') {
         s.run.interludePin = text;
+        s.run.interludeStylePin = normStyle;
     } else if (task === 'interlude') {
         // ★ 0.50.0：间章的钉子跟「这一段间章」走，标题变了自动失效。
         //   pending = 还没生成出那一段；生成成功后由 applyInterludeChapter 把 gapPinFor 换成新标题。
         s.run.gapPin = text;
+        s.run.gapStylePin = normStyle;
         s.run.gapPinFor = String(unwrap(interludeChapterOf(rootOf())[IL.title]) ?? '').trim();
         s.run.gapPinPending = true;
     } else {
         s.run.chapterPin = text;
+        s.run.chapterStylePin = normStyle;
         s.run.chapterPinFor = String(unwrap(mainState()[MAIN_TITLE]) ?? '').trim();
     }
     save();
     return true;
 }
 
-/** 清掉钉住的要求。task 不传就两个都清。 */
+/** 清掉钉住的要求与风味开关。task 不传就全部清掉。 */
 function clearPin(task = '') {
     const s = settings();
     let changed = false;
-    // ★ 0.33.0：四层各有各的钉子；不传 task = 全清。
-    if (!task || task === 'epic') { if (s.run.epicPin) { s.run.epicPin = ''; changed = true; } }
-    if (!task || task === 'thread') { if (s.run.threadPin) { s.run.threadPin = ''; changed = true; } }
-    if (!task || task === 'side') { if (s.run.interludePin) { s.run.interludePin = ''; changed = true; } }
-    if (!task || task === 'interlude') { if (s.run.gapPin) { s.run.gapPin = ''; s.run.gapPinFor = ''; changed = true; } }
-    if (!task || task === 'chapter') { if (s.run.chapterPin) { s.run.chapterPin = ''; s.run.chapterPinFor = ''; changed = true; } }
+    // ★ 0.33.0：四层各有各的钉子；0.73.0：风味开关随同一层钉子同步清理；不传 task = 全清。
+    if (!task || task === 'epic') {
+        if (s.run.epicPin || s.run.epicStylePin) { s.run.epicPin = ''; s.run.epicStylePin = null; changed = true; }
+    }
+    if (!task || task === 'thread') {
+        if (s.run.threadPin || s.run.threadStylePin) { s.run.threadPin = ''; s.run.threadStylePin = null; changed = true; }
+    }
+    if (!task || task === 'side') {
+        if (s.run.interludePin || s.run.interludeStylePin) { s.run.interludePin = ''; s.run.interludeStylePin = null; changed = true; }
+    }
+    if (!task || task === 'interlude') {
+        if (s.run.gapPin || s.run.gapStylePin) { s.run.gapPin = ''; s.run.gapStylePin = null; s.run.gapPinFor = ''; changed = true; }
+    }
+    if (!task || task === 'chapter') {
+        if (s.run.chapterPin || s.run.chapterStylePin) { s.run.chapterPin = ''; s.run.chapterStylePin = null; s.run.chapterPinFor = ''; changed = true; }
+    }
     if (changed) save();
     return changed;
 }
@@ -4048,6 +4085,22 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
             : '=== 用户本次的明确要求（最高优先，与原篇章、原拍或旧要求冲突时一律以它为准）===';
         blocks.push(`${askTitle}\n${ask}`);
     }
+    // ★ 0.73.0：风味开关（微澜日常 / 绯慕模式）—— 按当前任务层级分档生成专属指导；
+    //   手动提交带 taskOpts.style 时以本次勾选为准，插件自动重生成未传 style 时自动继承同层钉住的风味。
+    const styleFlags = taskOpts.style !== undefined
+        ? (typeof normalizeStyleFlags === 'function' ? normalizeStyleFlags(taskOpts.style) : null)
+        : (typeof pinnedStyleFlags === 'function' ? pinnedStyleFlags(task) : null);
+    const styleBudget = task === 'subdiv'
+        ? Math.max(1, Math.min(6, Math.round(toNumber(settings().subdivCount, 2))))
+        : task === 'chapter'
+            ? Math.max(1, Math.round(toNumber(taskOpts.remaining || settings().beatTarget, 4)))
+            : task === 'interlude'
+                ? Math.max(1, Math.round(toNumber(taskOpts.count || settings().interludeBeats, 3)))
+                : 0;
+    const styleBlock = typeof styleDirectiveBlock === 'function' && styleFlags
+        ? styleDirectiveBlock(styleFlags, task, { budget: styleBudget })
+        : '';
+    if (styleBlock) blocks.push(styleBlock);
     // ★ 朱批（用户对上一版的不满）放在用户输入的**最后**、紧贴尾注，模型最容易照它动。
     //   它由弹窗的「对上一版的朱批」那一栏经 taskOpts 传进来（只影响这一次重生成）。
     if (taskOpts.critique) blocks.push(String(taskOpts.critique));
@@ -4745,7 +4798,7 @@ async function applyInterludeChapter(chapter, { live = null, quiet = false } = {
     rt.interludeAt = rt.beatAt;
     rt.lastInterlude = String(chapter?.[IL.title] ?? '').trim();
     // ★ 0.50.0：刚在弹窗里钉下的间章要求，绑到**这一段**上（换了标题也不算「换了一段」）。
-    if (s.run.gapPin && s.run.gapPinPending) {
+    if ((s.run.gapPin || hasStyleFlags(s.run.gapStylePin)) && s.run.gapPinPending) {
         s.run.gapPinFor = rt.lastInterlude;
         s.run.gapPinPending = false;
     }
@@ -4764,7 +4817,7 @@ async function applyInterludeChapter(chapter, { live = null, quiet = false } = {
 }
 
 /** 生成一段间章（与主线互斥的那一幕）。 */
-async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '', count = 0 } = {}) {
+async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '', count = 0, style = undefined } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -4779,7 +4832,7 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
     if (quiet) toast('正在请故事神谕设计一段间章…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique, count: want } });
+        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique, count: want, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
@@ -4868,7 +4921,7 @@ async function clearSubdivTable() {
  * 可以提前给还没演到的拍排好（到那一拍自动生效，不用停下来生成）；演完最后一段，
  * 这一拍照常算落地，回到原来的拍表（见 landMainBeat）。
  */
-async function generateSubdiv({ quiet = true, userText = '', force = false, critique = '', beat: wantBeat = 0 } = {}) {
+async function generateSubdiv({ quiet = true, userText = '', force = false, critique = '', beat: wantBeat = 0, style = undefined } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -4887,7 +4940,7 @@ async function generateSubdiv({ quiet = true, userText = '', force = false, crit
     if (quiet) toast('正在请故事神谕把这一拍拆细…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'subdiv', quiet, userText, taskOpts: { critique, beat } });
+        const raw = await askOracle({ task: 'subdiv', quiet, userText, taskOpts: { critique, beat, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
@@ -4945,6 +4998,86 @@ function pinHint(scope) {
 }
 const CRITIQUE_HINT = '✍️ <b>朱批只批这一版</b>：想让某条要求往后一直生效，就写在上面「要求」里再按「记住它」。';
 
+/** ★ 0.73.0：全部要求弹窗共用的「风味开关（微澜日常 / 绯慕模式）」区块。 */
+function renderStyleFlavorControls(initial = null, task = 'chapter') {
+    const s = normalizeStyleFlags(initial);
+    const hint = styleFlavorHint(s, task);
+    const levels = Object.entries(FEIMU_LEVELS)
+        .map(([val, label]) => `<option value="${esc(val)}" ${s.feimuLevel === val ? 'selected' : ''}>${esc(label)}</option>`)
+        .join('');
+    return `
+        <div class="sd-style-bar">
+            <div class="sd-style-bar-title">风味开关<b>（可选，独立于上方手写要求，可单开或叠开；按当前层级自动适配写法）</b></div>
+            <div class="sd-style-bar-row">
+                <label class="sd-style-toggle">
+                    <input type="checkbox" data-field="weilan" ${s.weilan ? 'checked' : ''}>
+                    <span>微澜日常</span>
+                    <small>人物反差 · 旧事回响</small>
+                </label>
+                <label class="sd-style-toggle">
+                    <input type="checkbox" data-field="feimu" ${s.feimu ? 'checked' : ''}>
+                    <span>绯慕模式</span>
+                    <small>暧昧升温 · 依关系阶段</small>
+                </label>
+                <label class="sd-style-level"${s.feimu ? '' : ' hidden'}>
+                    <span>浓度</span>
+                    <select data-field="feimuLevel">${levels}</select>
+                </label>
+            </div>
+            <p class="sd-style-bar-desc"${hint ? '' : ' hidden'}>${esc(hint)}</p>
+        </div>
+    `;
+}
+
+/** 绑定风味开关的显隐与层级实时说明。 */
+function bindStyleFlavorControls(container, task = 'chapter') {
+    const weilanEl = container?.querySelector?.('[data-field="weilan"]');
+    const feimuEl = container?.querySelector?.('[data-field="feimu"]');
+    const levelEl = container?.querySelector?.('[data-field="feimuLevel"]');
+    const levelWrap = container?.querySelector?.('.sd-style-level');
+    const descEl = container?.querySelector?.('.sd-style-bar-desc');
+    if (!weilanEl && !feimuEl) return;
+    const sync = () => {
+        const cur = normalizeStyleFlags({
+            weilan: Boolean(weilanEl?.checked),
+            feimu: Boolean(feimuEl?.checked),
+            feimuLevel: levelEl?.value || 'balanced',
+        });
+        if (levelWrap) levelWrap.hidden = !cur.feimu;
+        if (descEl) {
+            const text = styleFlavorHint(cur, task);
+            descEl.textContent = text;
+            descEl.hidden = !text;
+        }
+    };
+    weilanEl?.addEventListener('change', sync);
+    feimuEl?.addEventListener('change', sync);
+    levelEl?.addEventListener('change', sync);
+    sync();
+}
+
+/** 从弹窗提交的 fields 里读取风味开关（未提交 fields 时返回 undefined）。 */
+function readStyleFlagsFromFields(fields) {
+    if (!fields || typeof fields !== 'object') return undefined;
+    if (fields.weilan === undefined && fields.feimu === undefined && fields.feimuLevel === undefined) return undefined;
+    return normalizeStyleFlags({
+        weilan: Boolean(fields.weilan),
+        feimu: Boolean(fields.feimu),
+        feimuLevel: fields.feimuLevel,
+    });
+}
+
+/** 统一渲染弹窗顶部的「📌 已钉住的要求 / 风味」提示条。 */
+function formatPinnedBanner(text, style, scopeNote = '每轮都会带上，不会被重生成覆盖') {
+    const ask = String(text || '').trim();
+    const summary = styleFlagsSummary(style);
+    if (!ask && !summary) return '';
+    const parts = [];
+    if (summary) parts.push(`【风味：${esc(summary)}】`);
+    if (ask) parts.push(esc(ask));
+    return `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（${scopeNote}）：<br>${parts.join('<br>')}</p>`;
+}
+
 /**
  * 「手动定篇章」弹窗：让用户先说说她想要什么样的篇章，留空就走默认。
  *
@@ -4976,6 +5109,8 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     const body = document.createElement('div');
     body.className = 'sd-epic-form';
     const pinnedEpic = String(s.run.epicPin || '').trim();
+    const pinnedEpicStyle = normalizeStyleFlags(s.run.epicStylePin);
+    const hasPinnedEpic = Boolean(pinnedEpic || hasStyleFlags(pinnedEpicStyle));
     // ★ 朱批只在「确实有上一版可批」时出现：没有旧章表时这一栏没有意义，
     //   空摆一栏反而让人以为非填不可。
     const canCritique = epicStarted(epic) && currentTotal > 0;
@@ -5015,13 +5150,14 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
                    你只需要说清<b>你想要什么样的故事</b>，章节它会自己排。`}
         </p>
         ${extendControls}
-        ${pinnedEpic ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上，不会被重生成覆盖）：<br>${esc(pinnedEpic)}</p>` : ''}
+        ${formatPinnedBanner(pinnedEpic, pinnedEpicStyle)}
         <label class="sd-dialog-field">
             <span>你对${extending ? '后续重排与加章' : '这条篇章'}的要求 / 倾向<b>（留空 = 让它自己按角色卡与当前剧情判断）</b></span>
             <textarea data-field="ask" rows="5" placeholder="${extending
                 ? '例如：&#10;· 在高潮前多加一章铺垫，把试探与伏笔做足再进大高潮&#10;· 刚刚那章高潮还不够，再加一章写清余波、代价清算和人物态度变化&#10;· 后面多写人情拉扯，不要一笔带过直接结局'
                 : '例如：&#10;· 我想要一条关于「旧账被人翻出来」的线，别搞世界危机&#10;· 主角身边的人至少有一个会背叛，但不要太早&#10;· 结局别是简单的胜利，留一点没解决的东西&#10;· 少写打斗，多写人情与试探'}">${esc(pinnedEpic)}</textarea>
         </label>
+        ${renderStyleFlavorControls(pinnedEpicStyle, 'epic')}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版章表<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="${extending
@@ -5102,13 +5238,15 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         syncExtendHints();
     }
 
+    bindStyleFlavorControls(body, 'epic');
+
     const picked = await storyDialog({
         title: rebuilding ? '重新定篇章（换一部）' : (extending ? '重排后续 / 扩充加章' : '按现在的情况重新校准'),
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
             { label: '留空，让它自己判断', result: { go: true, blank: true, ask: '' }, ...(extending ? { emit: true } : {}) },
-            ...(pinnedEpic ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            ...(hasPinnedEpic ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: extending ? '按此重排 / 扩充（只这一次）' : '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
@@ -5119,6 +5257,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     if (!picked.go) return false;
 
     const ask = picked.blank ? '' : (String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim());
+    const style = picked.blank ? undefined : readStyleFlagsFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
     const critique = String(picked.fields?.critique || '').trim();
     const keepMode = extending && canKeepCurrent ? String(picked.fields?.keepMode || defaultKeepMode) : 'lock';
@@ -5138,15 +5277,15 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         if (pickedTone !== toneOf(s.tone)) { s.tone = pickedTone; save(); }
     }
 
-    // 钉住（「记住它」）或清掉（填了空又选了记住）
+    // 钉住（「记住它」）或清掉（填了空且未勾选风味又选了记住）
     if (picked.pin) {
-        if (ask) { pinAsk({ task: 'epic', ask }); toast('已记住这条要求 —— 以后每次重生成都会带上它。', 'success'); }
+        if (ask || hasStyleFlags(style)) { pinAsk({ task: 'epic', ask, style }); toast('已记住这条要求 —— 以后每次重生成都会带上它。', 'success'); }
         else { clearPin('epic'); }
     }
 
     const userText = userAskText(ask, 'epic');
     void (async () => {
-        const ok = await generateEpic({ quiet: false, force: true, mode, entry, diverged, userText, critique: critiqueText(critique, 'epic'), targetChapters, keepChapters, adjustCurrent });
+        const ok = await generateEpic({ quiet: false, force: true, mode, entry, diverged, userText, critique: critiqueText(critique, 'epic'), targetChapters, keepChapters, adjustCurrent, style });
         if (!ok || !syncMain) return;
         const mainNow = mainState();
         const beatsNow = beatsOf(mainNow);
@@ -5190,6 +5329,8 @@ async function openChapterDialog({ regenerate = false } = {}) {
     const s = settings();
     syncChapterPin();                               // 章名变了就先把上一章的钉清掉
     const pinnedChapter = String(s.run.chapterPin || '').trim();
+    const pinnedChapterStyle = normalizeStyleFlags(s.run.chapterStylePin);
+    const hasPinnedChapter = Boolean(pinnedChapter || hasStyleFlags(pinnedChapterStyle));
     // ★ 朱批只在「这一章已经有上一版拍列表」时出现 —— 没有旧拍可批时这一栏没有意义。
     const canCritique = beatsOf(mainState()).length > 0;
     const body = document.createElement('div');
@@ -5199,11 +5340,12 @@ async function openChapterDialog({ regenerate = false } = {}) {
             <b>这是给「这一章」的方向，不是给整部戏的。</b>
             整部戏的大势由篇章管；这里写的只影响<b>接下来这一章</b>的拍列表。
         </p>
-        ${pinnedChapter ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每次重生成都会带上，审查打回也不会丢）：<br>${esc(pinnedChapter)}</p>` : ''}
+        ${formatPinnedBanner(pinnedChapter, pinnedChapterStyle, '每次重生成都会带上，审查打回也不会丢')}
         <label class="sd-dialog-field">
             <span>你对这一章的要求 / 倾向<b>（留空 = 让它自己按当前处境判断）</b></span>
             <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 这一章我想让她先发现自己被跟踪，别直接摊牌&#10;· 少写打斗，多写试探和眼神&#10;· 结尾留个钩子，但别把主线谜底揭开&#10;· 让那个配角这次站在她这边">${esc(pinnedChapter)}</textarea>
         </label>
+        ${renderStyleFlavorControls(pinnedChapterStyle, 'chapter')}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版拍列表<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一版几乎一样，只换了地点和人名&#10;· 第 2 拍就摊牌了，太快，我要慢慢试&#10;· 全是打斗，我要的是人情和试探"></textarea>
@@ -5215,6 +5357,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
         ${pinHint('包括正文模型把这一章打回、重排剩下的拍')}换章后自动失效。<br>
         ${CRITIQUE_HINT}</p>
     `;
+    bindStyleFlavorControls(body, 'chapter');
 
     const picked = await storyDialog({
         title: regenerate ? '重新生成本章' : '设计下一章',
@@ -5222,7 +5365,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
             { label: '留空，让它自己判断', result: { go: true, ask: '' } },
-            ...(pinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            ...(hasPinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
@@ -5233,6 +5376,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
     if (!picked.go) return false;
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const style = readStyleFlagsFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**。
     const critique = String(picked.fields?.critique || '').trim();
     // 拍数顺手存下来（只有带 fields 的那两条路）
@@ -5240,15 +5384,15 @@ async function openChapterDialog({ regenerate = false } = {}) {
         const beats = Math.max(BEAT_MIN, Math.min(BEAT_MAX, Math.round(toNumber(picked.fields.beats, settings().beatTarget))));
         if (beats !== settings().beatTarget) { settings().beatTarget = beats; save(); }
     }
-    // 钉住（「记住它」）或清掉（填了空又选了记住）
+    // 钉住（「记住它」）或清掉（填了空且未勾选风味又选了记住）
     if (picked.pin) {
-        if (ask) { pinAsk({ task: 'chapter', ask }); toast('已记住这一章的要求 —— 审查打回重排时也会带上它。', 'success'); }
+        if (ask || hasStyleFlags(style)) { pinAsk({ task: 'chapter', ask, style }); toast('已记住这一章的要求 —— 审查打回重排时也会带上它。', 'success'); }
         else { clearPin('chapter'); }
     }
 
     // ★「重新生成本章」与「设计下一章」都是开一整章（拍号从第 1 拍起，不继承上一章旧拍）。
     //   只想保留已演拍时走「只重排剩下的拍」（openRemainingReplanDialog）。
-    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter') });
+    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter'), style });
     return true;
 }
 
@@ -5266,6 +5410,8 @@ async function openInterludeDialog({ regenerate = true } = {}) {
     const s = settings();
     syncGapPin();                                   // 间章换了就先把上一段的钉子清掉
     const pinnedGap = String(s.run.gapPin || '').trim();
+    const pinnedGapStyle = normalizeStyleFlags(s.run.gapStylePin);
+    const hasPinnedGap = Boolean(pinnedGap || hasStyleFlags(pinnedGapStyle));
     // ★ 朱批只在「已经有一段间章可批」时出现 —— 没有旧画面可批时这一栏没有意义。
     const canCritique = interludeBeatsOf(interludeChapterOf(rootOf())).length > 0;
     // ★ 0.60.2：这次要几个画面（默认取设定里的「间章素材数」）。
@@ -5277,11 +5423,12 @@ async function openInterludeDialog({ regenerate = true } = {}) {
             <b>间章 = 主线收尾之后的那段日常</b>：它与主线<b>互斥</b>，负责润滑、填空，并顺手把主线的信息递出来。
             这里写的只影响<b>这一段间章</b>的日常画面，不会动大局。
         </p>
-        ${pinnedGap ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上，不会被重生成覆盖）：<br>${esc(pinnedGap)}</p>` : ''}
+        ${formatPinnedBanner(pinnedGap, pinnedGapStyle)}
         <label class="sd-dialog-field">
             <span>你对这段间章的要求 / 倾向<b>（留空 = 让它自己按当前处境判断）</b></span>
             <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 这次换个场合，别又是在酒馆里吃饭&#10;· 别写成第二个主线，不要另开一条世界线&#10;· 让那个配角露一面，但别把埋着的线点破&#10;· 少写日常流水账，多写人与人之间的试探">${esc(pinnedGap)}</textarea>
         </label>
+        ${renderStyleFlavorControls(pinnedGapStyle, 'interlude')}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版日常画面<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一段几乎一样，只换了地点和人名&#10;· 抢戏了，把主线该演的事提前演掉了&#10;· 全是吃饭逛街，没有任何信息量"></textarea>
@@ -5293,6 +5440,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
         ${pinHint('包括自动开间章、重生成这一段')}间章标题变（换一段）后自动失效。<br>
         ${CRITIQUE_HINT}</p>
     `;
+    bindStyleFlavorControls(body, 'interlude');
 
     const picked = await storyDialog({
         title: regenerate ? '换一段间章' : '开一段间章',
@@ -5300,7 +5448,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
             { label: '留空，让它自己判断', result: { go: true, ask: '' } },
-            ...(pinnedGap ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            ...(hasPinnedGap ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
@@ -5311,12 +5459,13 @@ async function openInterludeDialog({ regenerate = true } = {}) {
     if (!picked.go) return false;
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const style = readStyleFlagsFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
     const critique = String(picked.fields?.critique || '').trim();
     // ★ 0.60.2：这次要几个画面（1~8）；填的数会记成以后的默认值。
     const count = Math.max(1, Math.min(BEAT_MAX, Math.round(toNumber(picked.fields?.count, wantCount))));
     if (picked.pin) {
-        if (ask) { pinAsk({ task: 'interlude', ask }); toast('已记住这段间章的要求 —— 以后每次重生成都会带上它。', 'success'); }
+        if (ask || hasStyleFlags(style)) { pinAsk({ task: 'interlude', ask, style }); toast('已记住这段间章的要求 —— 以后每次重生成都会带上它。', 'success'); }
         else { clearPin('interlude'); }
     }
 
@@ -5326,6 +5475,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
         count,
         userText: userAskText(ask, 'interlude'),
         critique: critiqueText(critique, 'interlude'),
+        style,
     });
     return true;
 }
@@ -5381,6 +5531,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
             <span>你对这次展开的要求 / 倾向<b>（留空 = 让它自己分析着展开）</b></span>
             <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 多一点日常暧昧与互相照顾的互动，每一段都要点名正文模型放慢写细&#10;· 这件事为什么发生、发生的过程要逐步写清楚，围绕它多写两人对话与内心拉扯&#10;· 这里是他们感情升温的关键过程，不能一笔带过，也不必每天连续凑流水账&#10;· 写完本段互动就停在留白处，不要抢跑越过这一拍"></textarea>
         </label>
+        ${renderStyleFlavorControls(null, 'subdiv')}
         <label class="sd-dialog-field">
             <span>朱批 —— 上一版展开<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 每段尾巴收得太紧，直接写到两人睡去/收场，没留给主角继续暧昧互动的空间&#10;· 把段尾留活，收尾交由下一段按上文情况自然衔接过渡&#10;· 不一定要按天连续着写，我要每一段都留足亲密暧昧和对话空间"></textarea>
@@ -5391,6 +5542,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
         <p class="sd-dialog-hint">${regenerate ? '本次是<b>重新展开这一拍</b>' : '本次是<b>把这一拍展开成几段</b>'}　·　提前排好的那一拍，演到时自动生效；不想细了就用面板上的「结束细分（回主线）」。<br>
         ${CRITIQUE_HINT}</p>
     `;
+    bindStyleFlavorControls(body, 'subdiv');
 
     const picked = await storyDialog({
         title: regenerate ? '重新展开这一拍' : '细分一拍',
@@ -5406,6 +5558,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
     if (!picked.go) return false;
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const style = readStyleFlagsFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.fields && picked.fields.count !== undefined) {
         const n = Math.max(1, Math.min(6, Math.round(toNumber(picked.fields.count, count))));
@@ -5421,6 +5574,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
         beat: chosenBeat,
         userText: userAskText(ask, 'subdiv'),
         critique: critiqueText(critique, 'subdiv'),
+        style,
     });
     return true;
 }
@@ -5443,7 +5597,10 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
     const list = isThread ? threadsState() : interludesState();
     const old = replaceId ? list.find((item) => String(item.id) === String(replaceId)) : null;
     const pinKey = isThread ? 'threadPin' : 'interludePin';
+    const stylePinKey = isThread ? 'threadStylePin' : 'interludeStylePin';
     const pinned = String(s.run[pinKey] || '').trim();
+    const pinnedStyle = normalizeStyleFlags(s.run[stylePinKey]);
+    const hasPinned = Boolean(pinned || hasStyleFlags(pinnedStyle));
 
     const body = document.createElement('div');
     body.className = 'sd-epic-form';
@@ -5452,18 +5609,20 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
             ? '<b>支线是配菜</b>：它永远服务主线（<b>给动机 / 给线索 / 给压力 / 给位移</b>），只写一个落点，一两拍就收。'
             : '<b>插曲是幕间小段</b>：让故事喘口气，<b>不推进主线</b>，一到两个画面就该结束。'}</p>
         ${old ? `<p class="sd-dialog-pin">🔁 <b>正在重生成</b>这一条：<br>${esc(String(unwrap(old[isThread ? THREAD_FIELDS.title : INTERLUDE_FIELDS.title]) ?? ''))}</p>` : ''}
-        ${pinned ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上，不会被重生成覆盖）：<br>${esc(pinned)}</p>` : ''}
+        ${formatPinnedBanner(pinned, pinnedStyle)}
         <label class="sd-dialog-field">
             <span>你对这条${label}的要求 / 倾向<b>（留空 = 让它自己按当前处境判断）</b></span>
             <textarea data-field="ask" rows="5" placeholder="${isThread
                 ? '例如：&#10;· 我要一条给主角「动机」的线，别抢主线当前那一拍的戏&#10;· 只写一个落点，一两拍就收，接不上就写「已收尾」'
                 : '例如：&#10;· 写一段集市上的日常，带一点旧事的余味&#10;· 别推进主线，也别把埋着的那根线点破'}">${esc(pinned)}</textarea>
         </label>
+        ${renderStyleFlavorControls(pinnedStyle, task)}
         <label class="sd-dialog-field">
             <span>朱批 —— 上一版<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 写成第二个主线了，抢戏&#10;· 跟上次那条几乎一样，只换了名字&#10;· 落点太大，一两拍收不住"></textarea>
         </label>
         <p class="sd-dialog-hint">${pinHint(isThread ? '重生成这条支线' : '重生成这段插曲')}<br>${CRITIQUE_HINT}</p>`;
+    bindStyleFlavorControls(body, task);
 
     const picked = await storyDialog({
         title: replaceId ? `重新生成这条${label}` : `再加一条${label}`,
@@ -5471,7 +5630,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
             { label: '留空，让它自己判断', result: { go: true, ask: '' } },
-            ...(pinned ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            ...(hasPinned ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
@@ -5482,9 +5641,10 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
     if (!picked.go) return false;
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const style = readStyleFlagsFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.pin) {
-        if (ask) { pinAsk({ task, ask }); toast('已记住这条要求 —— 以后每次重生成都会带上它。', 'success'); }
+        if (ask || hasStyleFlags(style)) { pinAsk({ task, ask, style }); toast('已记住这条要求 —— 以后每次重生成都会带上它。', 'success'); }
         else { clearPin(task); }
     }
 
@@ -5494,6 +5654,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
         userText: userAskText(ask, task),
         critique: critiqueText(critique, task),
         replaceId,
+        style,
     };
     if (isThread) void generateThread(common);
     else void generateInterlude(common);
@@ -5508,7 +5669,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
  *     · `establish`（定一部**新的**）→ 进度**归零**，章表第 1 条就是"接下来马上要发生的事"；
  *     · `evolve`（按玩家实际做的校准）→ **进度不动**，只改还没写的那几章。
  */
-async function generateEpic({ quiet = true, userText = '', force = false, mode = 'establish', diverged = '', entry = 0, critique = '', targetChapters = 0, keepChapters = null, adjustCurrent = false } = {}) {
+async function generateEpic({ quiet = true, userText = '', force = false, mode = 'establish', diverged = '', entry = 0, critique = '', targetChapters = 0, keepChapters = null, adjustCurrent = false, style = undefined } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -5544,6 +5705,7 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
                 replacingEpic: mode === 'establish',
                 critique,
                 epicMode: mode,
+                ...(style !== undefined ? { style } : {}),
                 ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
             },
             ephemeralSystem: buildEpicSystemPrompt({
@@ -5649,7 +5811,7 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
 /**
  * 生成新的一章主线（面板按钮 / 自动开章 / 重排剩余拍共用）。keep>0 时保留前 keep 拍不动。
  */
-async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null } = {}) {
+async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null, style = undefined } = {}) {
     // ★ 先把 keep 归一成**明确的数字**，后面所有判断与落盘都用它。
     //   undefined = 自动：保住这一章已经演过的拍，新拍接在后面（默认行为，防「重生成把进度打回第 1 拍」）；
     //   0 / restart: true = 整章重来；
@@ -5705,7 +5867,12 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
             quiet,
             userText,
             // ★ 朱批只影响这一次重生成（不进钉住、不落盘）。
-            taskOpts: { critique, regenerate, keep, ...(preserveActive ? { preserveCurrent: true } : {}) },
+            taskOpts: {
+                critique, regenerate, keep,
+                remaining: keep > 0 ? remainingBeatBudget(keep, partialTarget) : 0,
+                ...(preserveActive ? { preserveCurrent: true } : {}),
+                ...(style !== undefined ? { style } : {}),
+            },
         });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
@@ -5752,7 +5919,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     }
 }
 
-async function generateThread({ quiet = true, userText = '', force = false, critique = '', replaceId = '' } = {}) {
+async function generateThread({ quiet = true, userText = '', force = false, critique = '', replaceId = '', style = undefined } = {}) {
     const key = `thread:${chatKey()}`;
     if (!force && isBackingOff(key)) return false;
     const generateToken = beginGenerate('支线', { quiet });
@@ -5760,7 +5927,7 @@ async function generateThread({ quiet = true, userText = '', force = false, crit
     if (quiet) toast('正在请故事神谕设计一条支线…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'thread', quiet, userText, taskOpts: { critique } });
+        const raw = await askOracle({ task: 'thread', quiet, userText, taskOpts: { critique, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
@@ -5788,7 +5955,7 @@ async function generateThread({ quiet = true, userText = '', force = false, crit
     }
 }
 
-async function generateInterlude({ quiet = true, userText = '', force = false, critique = '', replaceId = '' } = {}) {
+async function generateInterlude({ quiet = true, userText = '', force = false, critique = '', replaceId = '', style = undefined } = {}) {
     const key = `interlude:${chatKey()}`;
     if (!force && isBackingOff(key)) return false;
     const generateToken = beginGenerate('插曲', { quiet });
@@ -5798,7 +5965,7 @@ async function generateInterlude({ quiet = true, userText = '', force = false, c
     try {
         // ⚠ 必须用 task:'side'（小插曲）。'interlude' 现在是**间章**那条通道，
         //    用错会让不占幕的小插曲生成出一整章的数据结构。
-        const raw = await askOracle({ task: 'side', quiet, userText, taskOpts: { critique } });
+        const raw = await askOracle({ task: 'side', quiet, userText, taskOpts: { critique, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
@@ -8158,30 +8325,34 @@ async function openRemainingReplanDialog() {
     const played = Math.max(0, beat - 1);
     const remainingTarget = remainingBeatBudget(played, s.beatTarget);
     const pinnedChapter = String(s.run.chapterPin || '').trim();
+    const pinnedChapterStyle = normalizeStyleFlags(s.run.chapterStylePin);
+    const hasPinnedChapter = Boolean(pinnedChapter || hasStyleFlags(pinnedChapterStyle));
     const body = document.createElement('div');
     body.className = 'sd-chapter-form';
     body.innerHTML = `
         <p class="sd-dialog-note">
             <b>只重排剩下的拍</b>：已经演过的前 ${played} 拍不动，按每章目标 ${s.beatTarget} 拍重排剩余内容（目标剩余 ${remainingTarget} 拍）。这里写的只影响这次重排。
         </p>
-        ${pinnedChapter ? `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（每轮都会带上）：<br>${esc(pinnedChapter)}</p>` : ''}
+        ${formatPinnedBanner(pinnedChapter, pinnedChapterStyle, '每轮都会带上')}
         <label class="sd-dialog-field">
             <span>你对重排剩下的拍的要求 / 倾向<b>（留空 = 让它自己按当前处境判断）</b></span>
             <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 剩下的拍少写打斗，多写试探和人情&#10;· 后半段别一上来就摊牌，慢慢来">${esc(pinnedChapter)}</textarea>
         </label>
+        ${renderStyleFlavorControls(pinnedChapterStyle, 'chapter')}
         <label class="sd-dialog-field">
             <span>朱批 —— 原计划的剩余拍<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 剩的拍太快，第 3 拍就摊牌了&#10;· 地点接不上刚才的现场&#10;· 全是打斗，我要的是人情和试探"></textarea>
         </label>
         <p class="sd-dialog-hint">${pinHint('包括只重排剩下的拍、审查打回重排')}换章后自动失效。<br>${CRITIQUE_HINT}</p>
     `;
+    bindStyleFlavorControls(body, 'chapter');
     const picked = await storyDialog({
         title: '只重排剩下的拍',
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
             { label: '留空，让它自己判断', result: { go: true, ask: '' } },
-            ...(pinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
+            ...(hasPinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
@@ -8190,21 +8361,22 @@ async function openRemainingReplanDialog() {
     if (picked.clear) { clearPin('chapter'); toast('已清掉钉住的章节要求。', 'info'); render(); return; }
     if (!picked.go) return;
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const style = readStyleFlagsFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.pin) {
-        if (ask) { pinAsk({ task: 'chapter', ask }); toast('已记住这一章的要求 —— 以后重生成都会带上它。', 'success'); }
+        if (ask || hasStyleFlags(style)) { pinAsk({ task: 'chapter', ask, style }); toast('已记住这一章的要求 —— 以后重生成都会带上它。', 'success'); }
         else { clearPin('chapter'); }
     }
-    await regenerateRemainingBeats({ ask, critique });
+    await regenerateRemainingBeats({ ask, critique, style });
     return;
 }
 
 /** 只重排剩下的拍（已演过的不动）。 */
-async function regenerateRemainingBeats({ ask = '', critique = '' } = {}) {
+async function regenerateRemainingBeats({ ask = '', critique = '', style = undefined } = {}) {
     const main = mainState();
     const beats = beatsOf(main);
     const beat = currentBeat(main);
-    if (!beats.length) { void generateChapter({ quiet: false, force: true }); return; }
+    if (!beats.length) { void generateChapter({ quiet: false, force: true, style }); return; }
     if (beat > beats.length) {
         toast('这一章的拍已经全部演过了——点「设计下一章」，或先用「重新生成本章」整章重写。', 'info');
         return;
@@ -8223,7 +8395,7 @@ async function regenerateRemainingBeats({ ask = '', critique = '' } = {}) {
         `请按现在的处境与用户要求重新设计，并且**只给剩余的拍**（目标 ${budget} 拍${budget > 1 ? `，确不宜续排或停在重大危机路口时最多允许少 1 拍即 ${minGoal}~${budget} 拍` : ''}，不要超过 ${budget} 拍）。`,
         '章标题 / 分卷 / 范围 / 章目标 通常照原样给回（可以微调措辞；若用户要求或朱批明确调整了本章走向，也可随之调整）。',
     ].filter(Boolean).join('\n');
-    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter') });
+    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter'), style });
 }
 
 async function clearStory() {
