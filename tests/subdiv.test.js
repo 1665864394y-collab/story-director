@@ -195,7 +195,19 @@ test('parseSubdivSegment 与双层 renderSubdivSection：拆出局面推进与�
     assert.doesNotMatch(rendered, /<本轮这一拍>[\s\S]*导演着墨[\s\S]*<\/本轮这一拍>/, '着墨要求放在 <本轮这一拍> 外部提示给正文模型');
     assert.match(rendered, /【本段导演着墨与篇幅分配/);
     assert.match(rendered, /先写清药盒为何难开与寒意入骨的前因/);
+    assert.match(rendered, /尾巴留活口/);
+    assert.doesNotMatch(rendered, /【衔接上一段尾巴/, '第 1 段没有上一段需要衔接');
     assert.doesNotMatch(rendered, /指尖体温相触/, '第 2 段仍不能泄漏');
+
+    const renderedNext = renderSubdivSection(mainOf(), {
+        beat: 2,
+        plan: parsed[SD.plan],
+        items: parsed[SD.items],
+        current: 2,
+    }).lines.join('\n');
+    assert.match(renderedNext, /【衔接上一段尾巴/);
+    assert.match(renderedNext, /若 \{\{user\}\} 已在前文自行替上一段收尾/);
+    assert.match(renderedNext, /先用几笔自然补完上一段的余波收尾/);
 });
 
 test('subdivFromBlock 在只有 1 段且含分号和 ①② 枚举时也不会误拆', () => {

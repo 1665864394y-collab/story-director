@@ -151,6 +151,8 @@ test('subdiv regeneration injects previous subdiv items and focusedStateBlock tr
     assert.ok(subdivSys.includes('【导演着墨】'));
     assert.ok(subdivSys.includes('为什么会发生'));
     assert.ok(subdivSys.includes('感情提升/关系拉扯的关键过程'));
+    assert.ok(subdivSys.includes('尾巴留活口，收尾交给下一段按需衔接'));
+    assert.ok(subdivSys.includes('尾巴交给下一段按需收尾'));
     assert.ok(!subdivSys.includes('一行一件事，和上面那几拍一个粒度'));
 
     Object.assign(f.context, { threadsState: () => [], interludesState: () => [], epicIsArchived: () => false });
