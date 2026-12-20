@@ -22,6 +22,15 @@ import { designTemplates, preserveDesignTemplates } from './coop/design-worldboo
 import { setPromptEntries, FIELD_PROMPTS, fieldPromptName, FIELD_PROMPT_DEFAULT_NOTE } from './prompt-worldbook.js';
 import { createMessageRefreshQueue } from './message-render.js';
 import { createUpdateReloader } from './update-reload.js';
+import {
+    CRITIC_API_MODES, normalizeCriticApiConfig, listConnectionProfiles,
+    describeCriticApiConfig, fetchCriticCustomModels, requestCriticCompletion, testCriticConnection,
+} from './critic-api.js';
+import {
+    DIRECTOR_TASK_LABELS, DEFAULT_DIRECTOR_CRITIC_CORE,
+    buildDirectorCriticSystemPrompt, buildDirectorCriticUserMessage,
+    serializeSavedPlanForCritique, parseDirectorCritique, buildDirectorRewriteHandoff,
+} from './critic.js';
 import { extension_settings } from '../../../extensions.js';
 import {
     eventSource, event_types, saveSettingsDebounced, saveSettings,
@@ -78,7 +87,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.73.0';
+const VERSION = '0.74.0';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -445,6 +454,19 @@ const DEFAULT = {
     /** 各聊天切片的简要来源信息（角色名 / 聊天名 / 更新时间），供跨卡导入弹窗展示。 */
     chatMeta: {},
 
+    /** ★ 0.74.0：全部要求弹窗是否默认勾选「生成后先由审稿编辑审一遍再落盘」。 */
+    reviewAfterGenerateDefault: false,
+    /** ★ 0.74.0：独立审稿连接配置（oracle 复用神谕 / connection_profile 酒馆连接配置 / custom_openai 独立 API）。 */
+    criticApi: {
+        mode: 'oracle',
+        profileId: '',
+        customApi: { url: '', key: '', model: '', stream: true, reasoningEffort: '' },
+        temperature: '',
+        maxTokens: 4096,
+        timeoutSec: 120,
+        customSystemPrompt: '',
+    },
+
     /** 运行游标（每个聊天一份切片，随聊天切换）。 */
     run: {
         chatId: '',
@@ -693,6 +715,9 @@ function store() {
     if (!isPlainObject(box.run)) box.run = JSON.parse(JSON.stringify(DEFAULT.run));
     if (!isPlainObject(box.chapters)) box.chapters = {};
     if (!isPlainObject(box.chatMeta)) box.chatMeta = {};
+    if (typeof normalizeCriticApiConfig === 'function') {
+        box.criticApi = normalizeCriticApiConfig(box.criticApi);
+    }
     // ★ 0.60.4：上限默认改成「不限」。老存档里那几个数值（12000 = 0.60.2 的默认、40000 = 0.60.3 的默认）
     //   一次性清成 0；**自己改过别的数**（≠这两个）原样不动 —— 那是他有意设的。
     if (Math.round(toNumber(box.transcriptLimitBoost, 0)) < 3) {
@@ -4817,7 +4842,7 @@ async function applyInterludeChapter(chapter, { live = null, quiet = false } = {
 }
 
 /** 生成一段间章（与主线互斥的那一幕）。 */
-async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '', count = 0, style = undefined } = {}) {
+async function generateInterludeChapter({ quiet = true, userText = '', force = false, rejected = null, critique = '', count = 0, style = undefined, reviewAfter = false } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -4832,21 +4857,49 @@ async function generateInterludeChapter({ quiet = true, userText = '', force = f
     if (quiet) toast('正在请故事神谕设计一段间章…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique, count: want, ...(style !== undefined ? { style } : {}) } });
+        let raw = await askOracle({ task: 'interlude', rejected, quiet, userText, taskOpts: { critique, count: want, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
             console.info('[故事导演] 生成期间切换了聊天，这段间章（属于旧聊天）没有落盘。');
             return false;
         }
-        const blocks = parseBlocks(raw, 'StoryInterludeChapter');
-        const chapter = blocks.length
+        let blocks = parseBlocks(raw, 'StoryInterludeChapter');
+        let chapter = blocks.length
             ? interludeChapterFromBlock(blocks[blocks.length - 1], { beatBudget: want })
             : null;
         if (!chapter) {
             reportBlockFailure('StoryInterludeChapter', raw);
             markFailed(key);
             return false;
+        }
+        if (reviewAfter && typeof maybeReviewAndRewriteDraft === 'function') {
+            endGenerate(generateToken);
+            const reviewed = await maybeReviewAndRewriteDraft({
+                task: 'interlude',
+                raw,
+                draftText: wrapDraftBlock('StoryInterludeChapter', blocks[blocks.length - 1]),
+                styleFlags: style !== undefined ? style : pinnedStyleFlags('interlude'),
+                userAsk: userText,
+                pinnedAsk: pinnedAskText('interlude'),
+                userCritique: critique,
+                origin,
+                regenerateRaw: async (handoff) => {
+                    const rwToken = beginGenerate('重写·间章', { quiet: false });
+                    if (!rwToken) return null;
+                    try {
+                        return await askOracle({ task: 'interlude', rejected, quiet: false, userText, taskOpts: { critique: handoff, count: want, ...(style !== undefined ? { style } : {}) } });
+                    } finally { endGenerate(rwToken); }
+                },
+            });
+            if (reviewed?.cancelled) return false;
+            if (reviewed?.rewriteFailed) { toast('间章重写失败，未改动当前状态。', 'warning'); return false; }
+            if (reviewed?.rewritten) {
+                raw = reviewed.raw;
+                blocks = parseBlocks(raw, 'StoryInterludeChapter');
+                chapter = blocks.length ? interludeChapterFromBlock(blocks[blocks.length - 1], { beatBudget: want }) : null;
+                if (!chapter) { reportBlockFailure('StoryInterludeChapter', raw); markFailed(key); return false; }
+            }
         }
         clearFailed(key);
         await applyInterludeChapter(chapter, { quiet: false });
@@ -4921,7 +4974,7 @@ async function clearSubdivTable() {
  * 可以提前给还没演到的拍排好（到那一拍自动生效，不用停下来生成）；演完最后一段，
  * 这一拍照常算落地，回到原来的拍表（见 landMainBeat）。
  */
-async function generateSubdiv({ quiet = true, userText = '', force = false, critique = '', beat: wantBeat = 0, style = undefined } = {}) {
+async function generateSubdiv({ quiet = true, userText = '', force = false, critique = '', beat: wantBeat = 0, style = undefined, reviewAfter = false } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -4940,20 +4993,47 @@ async function generateSubdiv({ quiet = true, userText = '', force = false, crit
     if (quiet) toast('正在请故事神谕把这一拍拆细…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'subdiv', quiet, userText, taskOpts: { critique, beat, ...(style !== undefined ? { style } : {}) } });
+        let raw = await askOracle({ task: 'subdiv', quiet, userText, taskOpts: { critique, beat, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
             console.info('[故事导演] 生成期间切换了聊天，这份细分（属于旧聊天）没有落盘。');
             return false;
         }
-        const blocks = parseBlocks(raw, 'StorySubBeats');
+        let blocks = parseBlocks(raw, 'StorySubBeats');
         const limit = Math.max(1, Math.min(6, Math.round(toNumber(settings().subdivCount, 2))));
-        const subdiv = blocks.length ? subdivFromBlock(blocks[blocks.length - 1], { beat, limit }) : null;
+        let subdiv = blocks.length ? subdivFromBlock(blocks[blocks.length - 1], { beat, limit }) : null;
         if (!subdiv) {
             reportBlockFailure('StorySubBeats', raw);
             markFailed(key);
             return false;
+        }
+        if (reviewAfter && typeof maybeReviewAndRewriteDraft === 'function') {
+            endGenerate(generateToken);
+            const reviewed = await maybeReviewAndRewriteDraft({
+                task: 'subdiv',
+                raw,
+                draftText: wrapDraftBlock('StorySubBeats', blocks[blocks.length - 1]),
+                styleFlags: style,
+                userAsk: userText,
+                userCritique: critique,
+                origin,
+                regenerateRaw: async (handoff) => {
+                    const rwToken = beginGenerate('重写·细分', { quiet: false });
+                    if (!rwToken) return null;
+                    try {
+                        return await askOracle({ task: 'subdiv', quiet: false, userText, taskOpts: { critique: handoff, beat, ...(style !== undefined ? { style } : {}) } });
+                    } finally { endGenerate(rwToken); }
+                },
+            });
+            if (reviewed?.cancelled) return false;
+            if (reviewed?.rewriteFailed) { toast('细分重写失败，未改动当前状态。', 'warning'); return false; }
+            if (reviewed?.rewritten) {
+                raw = reviewed.raw;
+                blocks = parseBlocks(raw, 'StorySubBeats');
+                subdiv = blocks.length ? subdivFromBlock(blocks[blocks.length - 1], { beat, limit }) : null;
+                if (!subdiv) { reportBlockFailure('StorySubBeats', raw); markFailed(key); return false; }
+            }
         }
         clearFailed(key);
         // ★ 0.52.0：按拍号写进细分表（其它拍的预排不动）；提前排的也是这条路。
@@ -5078,6 +5158,378 @@ function formatPinnedBanner(text, style, scopeNote = '每轮都会带上，不�
     return `<p class="sd-dialog-pin">📌 <b>已钉住的要求</b>（${scopeNote}）：<br>${parts.join('<br>')}</p>`;
 }
 
+/** ★ 0.74.0：全部要求弹窗共用的「生成后先审稿再落盘」开关。 */
+function renderReviewOptionControl() {
+    const checked = Boolean(settings().reviewAfterGenerateDefault);
+    const modelLabel = describeCriticApiConfig(settings().criticApi);
+    return `
+        <label class="sd-review-toggle">
+            <input type="checkbox" data-field="reviewAfter" ${checked ? 'checked' : ''}>
+            <span>🔍 生成后先由审稿编辑审一遍（弹出审核确认单，可改完再重写或直接采纳初稿）</span>
+            <small>审稿连接：${esc(modelLabel)}</small>
+        </label>
+    `;
+}
+
+/** 从弹窗提交的 fields 里读取 reviewAfter 布尔值。 */
+function readReviewFlagFromFields(fields) {
+    return Boolean(fields && typeof fields === 'object' && fields.reviewAfter);
+}
+
+/** 构造可供审稿核查的纯净区块文本。 */
+function wrapDraftBlock(tag, inner) {
+    const body = String(inner ?? '').trim();
+    return body ? `<${tag}>\n${body}\n</${tag}>` : '';
+}
+
+/** 发起一次独立审稿请求（复用 beginGenerate/abortGenerate 顶部进度条与中断按钮）。 */
+async function runCriticReviewCall({
+    task = 'chapter',
+    draftText = '',
+    styleFlags = null,
+    userAsk = '',
+    pinnedAsk = '',
+    userCritique = '',
+    keep = 0,
+    keepChapters = 0,
+    adjustCurrent = false,
+    replacingEpic = false,
+    epicMode = '',
+    preserveCurrent = false,
+    quiet = false,
+} = {}) {
+    const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+    const token = beginGenerate(`审稿·${taskLabel}`, { quiet });
+    if (!token) return { blocked: true };
+    const myCtl = genCtl;
+    const myId = genId;
+    const origin = chatKey();
+    const isAlive = () => !genAborted && !myCtl?.signal?.aborted && myId === genId && origin === chatKey();
+    try {
+        const cfg = normalizeCriticApiConfig(settings().criticApi);
+        const contextBlocks = await collectContextBlocks(task, {
+            replacingEpic,
+            regenerate: false,
+            keep,
+            epicMode,
+            preserveCurrent,
+        });
+        if (!isAlive()) return { cancelled: true };
+        const systemPrompt = buildDirectorCriticSystemPrompt({
+            task,
+            styleFlags,
+            customCorePrompt: cfg.customSystemPrompt,
+            keep,
+            adjustCurrent,
+            keepChapters,
+        });
+        const userMessage = buildDirectorCriticUserMessage({
+            task,
+            draftText,
+            contextBlocks,
+            userAsk,
+            pinnedAsk,
+            styleFlags,
+            userCritique,
+        });
+        const startedAt = Date.now();
+        const rawCritique = await requestCriticCompletion(
+            cfg,
+            [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userMessage },
+            ],
+            {
+                signal: myCtl?.signal,
+                onDelta: (full) => { if (isAlive()) genChars = String(full || '').length; },
+                label: `审稿·${taskLabel}`,
+                oracleApi,
+            },
+        );
+        if (!isAlive()) return { cancelled: true };
+        const parsed = parseDirectorCritique(rawCritique);
+        return {
+            ...parsed,
+            rawCritique,
+            elapsedMs: Date.now() - startedAt,
+            modelLabel: describeCriticApiConfig(cfg),
+        };
+    } catch (error) {
+        if (!isAlive() || error?.cancelled) return { cancelled: true };
+        return { error };
+    } finally {
+        endGenerate(token);
+    }
+}
+
+/** 弹出审稿确认弹窗（允许直接删改批注后再启动重写，或直接采纳初稿）。 */
+async function openCriticConfirmDialog({
+    task = 'chapter',
+    draftText = '',
+    critiqueResult = null,
+    isPreSave = true,
+} = {}) {
+    const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+    const passed = Boolean(critiqueResult?.passed);
+    const secs = critiqueResult?.elapsedMs ? `${(critiqueResult.elapsedMs / 1000).toFixed(1)}s` : '';
+    const meta = [critiqueResult?.modelLabel || '', secs].filter(Boolean).join(' · ');
+    const body = document.createElement('div');
+    body.className = 'sd-critic-dialog';
+    body.innerHTML = `
+        <div class="sd-critic-head">
+            <span class="sd-critic-verdict ${passed ? 'is-pass' : 'is-rewrite'}">${passed ? 'PASS · 建议直接采纳' : 'REWRITE · 建议按单重写'}</span>
+            ${meta ? `<span class="sd-critic-meta">${esc(meta)}</span>` : ''}
+        </div>
+        ${critiqueResult?.summary ? `<p class="sd-dialog-note"><b>总评：</b>${esc(critiqueResult.summary)}</p>` : ''}
+        <details class="sd-fold sd-critic-draft">
+            <summary>查看本次待审${esc(taskLabel)}初稿</summary>
+            <div class="sd-fold-body"><pre class="sd-critic-draft-pre">${esc(draftText)}</pre></div>
+        </details>
+        <label class="sd-dialog-field">
+            <span>审稿修改意见单<b>（可直接删掉不想改的条目或补充要求；点「按修改单重写」时按这里的内容执行）</b></span>
+            <textarea data-field="critique" rows="12">${esc(critiqueResult?.cleanCritique || '')}</textarea>
+        </label>
+        <p class="sd-dialog-hint">${isPreSave
+            ? '初稿尚未写入存档：你可以<b>直接采纳</b>（不再调模型），或删改上方修改单后<b>按单重写一版再落盘</b>。'
+            : '当前方案尚未改动：确认修改单后将保留【必须保留的亮点】并按单重写覆盖（篇章会自动留历史快照可随时回退）。'}</p>
+    `;
+    const actions = isPreSave
+        ? [
+            { label: '取消（不采用）', result: null, kind: 'cancel' },
+            { label: '直接采纳这版初稿', result: { action: 'adopt' }, kind: passed ? 'ok' : undefined },
+            { label: '按修改单重写并采用', result: { action: 'rewrite' }, kind: passed ? undefined : 'ok', emit: true },
+        ]
+        : [
+            { label: '取消（保持原样）', result: null, kind: 'cancel' },
+            { label: '按修改单重写', result: { action: 'rewrite' }, kind: 'ok', emit: true },
+        ];
+    return await storyDialog({
+        title: `🔍 审稿确认 · ${taskLabel}`,
+        body,
+        wide: true,
+        actions,
+    });
+}
+
+/**
+ * 事前审稿流程：生成器产出候选 raw 后（落盘前），先跑独立审稿 → 弹确认框 → 按需带着修改单再调一次重写。
+ * 调用前应确保已释放当前 generateToken，避免用户阅读批注期间锁死看门狗。
+ */
+async function maybeReviewAndRewriteDraft({
+    task = 'chapter',
+    raw = '',
+    draftText = '',
+    styleFlags = null,
+    userAsk = '',
+    pinnedAsk = '',
+    userCritique = '',
+    keep = 0,
+    keepChapters = 0,
+    adjustCurrent = false,
+    replacingEpic = false,
+    epicMode = '',
+    preserveCurrent = false,
+    origin = '',
+    regenerateRaw = null,
+} = {}) {
+    const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+    toast(`初稿已就绪，正在用 ${describeCriticApiConfig(settings().criticApi)} 审稿「${taskLabel}」…`, 'info');
+    const review = await runCriticReviewCall({
+        task,
+        draftText,
+        styleFlags,
+        userAsk,
+        pinnedAsk,
+        userCritique,
+        keep,
+        keepChapters,
+        adjustCurrent,
+        replacingEpic,
+        epicMode,
+        preserveCurrent,
+        quiet: false,
+    });
+    if (review?.cancelled) return { cancelled: true };
+    if (review?.blocked) {
+        toast('当前有其他生成任务正在进行，先直接采用本版初稿。', 'warning');
+        return { raw, adoptedDraft: true };
+    }
+    if (origin && chatKey() !== origin) return { cancelled: true };
+    if (review?.error) {
+        const msg = String(review.error?.message || review.error || '未知错误');
+        const keepDraft = await storyDialog({
+            title: `审稿失败 · ${taskLabel}`,
+            body: `<p class="sd-dialog-note">审稿阶段出错：${esc(msg)}</p><p class="sd-dialog-hint">你可以直接采纳刚刚生成好的初稿，或取消放弃本次结果。</p>`,
+            actions: [
+                { label: '取消（放弃初稿）', result: false, kind: 'cancel' },
+                { label: '直接采纳初稿', result: true, kind: 'ok' },
+            ],
+        });
+        return keepDraft ? { raw, adoptedDraft: true } : { cancelled: true };
+    }
+
+    const decision = await openCriticConfirmDialog({
+        task,
+        draftText,
+        critiqueResult: review,
+        isPreSave: true,
+    });
+    if (!decision) return { cancelled: true };
+    if (decision.action === 'adopt') return { raw, adoptedDraft: true };
+
+    const finalCritique = String(decision.fields?.critique || '').trim();
+    if (!finalCritique) {
+        toast('修改单为空，已直接采纳初稿。', 'info');
+        return { raw, adoptedDraft: true };
+    }
+    if (origin && chatKey() !== origin) return { cancelled: true };
+    if (typeof regenerateRaw !== 'function') return { raw, adoptedDraft: true };
+
+    const handoff = buildDirectorRewriteHandoff({
+        task,
+        draftText,
+        critiqueText: finalCritique,
+        keep,
+        keepChapters,
+        adjustCurrent,
+    });
+    toast(`正在按审稿修改单重写「${taskLabel}」…`, 'info');
+    const rewrittenRaw = await regenerateRaw(handoff);
+    if (rewrittenRaw === ORACLE_CANCELLED) return { cancelled: true };
+    if (!rewrittenRaw) return { rewriteFailed: true };
+    if (origin && chatKey() !== origin) return { cancelled: true };
+    return { raw: rewrittenRaw, rewritten: true };
+}
+
+/**
+ * 事后入口：对面板上「当前已保存」的篇章 / 本章拍表 / 细拍 / 间章 / 支线 / 插曲执行「审稿并重写」。
+ */
+async function reviewSavedPlan(task, { beat = 0, replaceId = '' } = {}) {
+    const s = settings();
+    const root = rootOf();
+    const main = mainState();
+    const epic = epicOf(root);
+    const interlude = interludeChapterOf(root);
+    let draftText = '';
+    let styleFlags = null;
+    let keep = 0;
+    let keepChapters = 0;
+    let item = null;
+    let subdiv = null;
+
+    if (task === 'epic') {
+        if (!epicStarted(epic)) { toast('还没有可审稿的篇章。', 'info'); return false; }
+        keepChapters = epicChapter(epic);
+        styleFlags = pinnedStyleFlags('epic');
+        draftText = serializeSavedPlanForCritique('epic', { epic });
+    } else if (task === 'chapter') {
+        const beats = beatsOf(main);
+        if (!beats.length) { toast('还没有可审稿的本章拍表。', 'info'); return false; }
+        const cur = currentBeat(main);
+        keep = cur > 1 && cur <= beats.length ? cur - 1 : 0;
+        styleFlags = pinnedStyleFlags('chapter');
+        draftText = serializeSavedPlanForCritique('chapter', { main });
+    } else if (task === 'subdiv') {
+        const targetBeat = Math.max(1, Math.round(toNumber(beat, 0)) || currentBeat(main));
+        const table = subdivTable(main);
+        subdiv = table[targetBeat] || (targetBeat === currentBeat(main) ? subdivActive(main) : null);
+        if (!subdiv || !Array.isArray(subdiv.items) || !subdiv.items.length) {
+            toast('这一拍还没有可审稿的细分。', 'info');
+            return false;
+        }
+        beat = targetBeat;
+        draftText = serializeSavedPlanForCritique('subdiv', { subdiv, beat: targetBeat });
+    } else if (task === 'interlude') {
+        if (!interludeBeatsOf(interlude).length) { toast('当前没有可审稿的间章画面。', 'info'); return false; }
+        styleFlags = pinnedStyleFlags('interlude');
+        draftText = serializeSavedPlanForCritique('interlude', { interlude });
+    } else if (task === 'thread') {
+        item = threadsState().find((it) => String(it.id) === String(replaceId)) || null;
+        if (!item) { toast('找不到这条支线。', 'warning'); return false; }
+        styleFlags = pinnedStyleFlags('thread');
+        draftText = serializeSavedPlanForCritique('thread', { item });
+    } else if (task === 'side') {
+        item = interludesState().find((it) => String(it.id) === String(replaceId)) || null;
+        if (!item) { toast('找不到这条插曲。', 'warning'); return false; }
+        styleFlags = pinnedStyleFlags('side');
+        draftText = serializeSavedPlanForCritique('side', { item });
+    } else {
+        return false;
+    }
+
+    const origin = chatKey();
+    const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+    toast(`正在用 ${describeCriticApiConfig(s.criticApi)} 审稿当前「${taskLabel}」…`, 'info');
+    const review = await runCriticReviewCall({
+        task,
+        draftText,
+        styleFlags,
+        pinnedAsk: pinnedAskText(task),
+        keep,
+        keepChapters,
+        epicMode: task === 'epic' ? 'evolve' : '',
+        quiet: false,
+    });
+    if (review?.cancelled || review?.blocked) {
+        if (review?.blocked) toast(generationBlockReason(`审稿·${taskLabel}`) || '当前有其他生成任务正在进行。', 'info');
+        return false;
+    }
+    if (origin && chatKey() !== origin) return false;
+    if (review?.error) {
+        toast(`审稿失败：${String(review.error?.message || review.error || '未知错误')}`, 'error');
+        return false;
+    }
+
+    const decision = await openCriticConfirmDialog({
+        task,
+        draftText,
+        critiqueResult: review,
+        isPreSave: false,
+    });
+    if (!decision || decision.action !== 'rewrite') return false;
+    const finalCritique = String(decision.fields?.critique || '').trim();
+    if (!finalCritique) {
+        toast('修改单为空，已保持当前方案不变。', 'info');
+        return false;
+    }
+    const handoff = buildDirectorRewriteHandoff({
+        task,
+        draftText,
+        critiqueText: finalCritique,
+        keep,
+        keepChapters,
+    });
+
+    if (task === 'epic') {
+        return await generateEpic({ quiet: false, force: true, mode: 'evolve', entry: keepChapters, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    if (task === 'chapter') {
+        return await generateChapter({
+            quiet: false,
+            regenerate: true,
+            force: true,
+            keep: keep > 0 ? keep : 0,
+            restart: keep === 0,
+            critique: handoff,
+            style: styleFlags,
+            reviewAfter: false,
+        });
+    }
+    if (task === 'subdiv') {
+        return await generateSubdiv({ quiet: false, force: true, beat, critique: handoff, reviewAfter: false });
+    }
+    if (task === 'interlude') {
+        return await generateInterludeChapter({ quiet: false, force: true, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    if (task === 'thread') {
+        return await generateThread({ quiet: false, force: true, replaceId, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    if (task === 'side') {
+        return await generateInterlude({ quiet: false, force: true, replaceId, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    return false;
+}
+
 /**
  * 「手动定篇章」弹窗：让用户先说说她想要什么样的篇章，留空就走默认。
  *
@@ -5158,6 +5610,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
                 : '例如：&#10;· 我想要一条关于「旧账被人翻出来」的线，别搞世界危机&#10;· 主角身边的人至少有一个会背叛，但不要太早&#10;· 结局别是简单的胜利，留一点没解决的东西&#10;· 少写打斗，多写人情与试探'}">${esc(pinnedEpic)}</textarea>
         </label>
         ${renderStyleFlavorControls(pinnedEpicStyle, 'epic')}
+        ${renderReviewOptionControl()}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版章表<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="${extending
@@ -5258,6 +5711,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
 
     const ask = picked.blank ? '' : (String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim());
     const style = picked.blank ? undefined : readStyleFlagsFromFields(picked.fields);
+    const reviewAfter = readReviewFlagFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
     const critique = String(picked.fields?.critique || '').trim();
     const keepMode = extending && canKeepCurrent ? String(picked.fields?.keepMode || defaultKeepMode) : 'lock';
@@ -5285,7 +5739,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
 
     const userText = userAskText(ask, 'epic');
     void (async () => {
-        const ok = await generateEpic({ quiet: false, force: true, mode, entry, diverged, userText, critique: critiqueText(critique, 'epic'), targetChapters, keepChapters, adjustCurrent, style });
+        const ok = await generateEpic({ quiet: false, force: true, mode, entry, diverged, userText, critique: critiqueText(critique, 'epic'), targetChapters, keepChapters, adjustCurrent, style, reviewAfter });
         if (!ok || !syncMain) return;
         const mainNow = mainState();
         const beatsNow = beatsOf(mainNow);
@@ -5346,6 +5800,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
             <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 这一章我想让她先发现自己被跟踪，别直接摊牌&#10;· 少写打斗，多写试探和眼神&#10;· 结尾留个钩子，但别把主线谜底揭开&#10;· 让那个配角这次站在她这边">${esc(pinnedChapter)}</textarea>
         </label>
         ${renderStyleFlavorControls(pinnedChapterStyle, 'chapter')}
+        ${renderReviewOptionControl()}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版拍列表<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一版几乎一样，只换了地点和人名&#10;· 第 2 拍就摊牌了，太快，我要慢慢试&#10;· 全是打斗，我要的是人情和试探"></textarea>
@@ -5377,6 +5832,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     const style = readStyleFlagsFromFields(picked.fields);
+    const reviewAfter = readReviewFlagFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**。
     const critique = String(picked.fields?.critique || '').trim();
     // 拍数顺手存下来（只有带 fields 的那两条路）
@@ -5392,7 +5848,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
 
     // ★「重新生成本章」与「设计下一章」都是开一整章（拍号从第 1 拍起，不继承上一章旧拍）。
     //   只想保留已演拍时走「只重排剩下的拍」（openRemainingReplanDialog）。
-    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter'), style });
+    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter'), style, reviewAfter });
     return true;
 }
 
@@ -5429,6 +5885,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
             <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 这次换个场合，别又是在酒馆里吃饭&#10;· 别写成第二个主线，不要另开一条世界线&#10;· 让那个配角露一面，但别把埋着的线点破&#10;· 少写日常流水账，多写人与人之间的试探">${esc(pinnedGap)}</textarea>
         </label>
         ${renderStyleFlavorControls(pinnedGapStyle, 'interlude')}
+        ${renderReviewOptionControl()}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版日常画面<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一段几乎一样，只换了地点和人名&#10;· 抢戏了，把主线该演的事提前演掉了&#10;· 全是吃饭逛街，没有任何信息量"></textarea>
@@ -5460,6 +5917,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     const style = readStyleFlagsFromFields(picked.fields);
+    const reviewAfter = readReviewFlagFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**（它是「上一版哪里不行」，不是长期要求）。
     const critique = String(picked.fields?.critique || '').trim();
     // ★ 0.60.2：这次要几个画面（1~8）；填的数会记成以后的默认值。
@@ -5476,6 +5934,7 @@ async function openInterludeDialog({ regenerate = true } = {}) {
         userText: userAskText(ask, 'interlude'),
         critique: critiqueText(critique, 'interlude'),
         style,
+        reviewAfter,
     });
     return true;
 }
@@ -5532,6 +5991,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
             <textarea data-field="ask" rows="5" placeholder="例如：&#10;· 多一点日常暧昧与互相照顾的互动，每一段都要点名正文模型放慢写细&#10;· 这件事为什么发生、发生的过程要逐步写清楚，围绕它多写两人对话与内心拉扯&#10;· 这里是他们感情升温的关键过程，不能一笔带过，也不必每天连续凑流水账&#10;· 写完本段互动就停在留白处，不要抢跑越过这一拍"></textarea>
         </label>
         ${renderStyleFlavorControls(null, 'subdiv')}
+        ${renderReviewOptionControl()}
         <label class="sd-dialog-field">
             <span>朱批 —— 上一版展开<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 每段尾巴收得太紧，直接写到两人睡去/收场，没留给主角继续暧昧互动的空间&#10;· 把段尾留活，收尾交由下一段按上文情况自然衔接过渡&#10;· 不一定要按天连续着写，我要每一段都留足亲密暧昧和对话空间"></textarea>
@@ -5559,6 +6019,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     const style = readStyleFlagsFromFields(picked.fields);
+    const reviewAfter = readReviewFlagFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.fields && picked.fields.count !== undefined) {
         const n = Math.max(1, Math.min(6, Math.round(toNumber(picked.fields.count, count))));
@@ -5575,6 +6036,7 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
         userText: userAskText(ask, 'subdiv'),
         critique: critiqueText(critique, 'subdiv'),
         style,
+        reviewAfter,
     });
     return true;
 }
@@ -5617,6 +6079,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
                 : '例如：&#10;· 写一段集市上的日常，带一点旧事的余味&#10;· 别推进主线，也别把埋着的那根线点破'}">${esc(pinned)}</textarea>
         </label>
         ${renderStyleFlavorControls(pinnedStyle, task)}
+        ${renderReviewOptionControl()}
         <label class="sd-dialog-field">
             <span>朱批 —— 上一版<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 写成第二个主线了，抢戏&#10;· 跟上次那条几乎一样，只换了名字&#10;· 落点太大，一两拍收不住"></textarea>
@@ -5642,6 +6105,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
 
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     const style = readStyleFlagsFromFields(picked.fields);
+    const reviewAfter = readReviewFlagFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.pin) {
         if (ask || hasStyleFlags(style)) { pinAsk({ task, ask, style }); toast('已记住这条要求 —— 以后每次重生成都会带上它。', 'success'); }
@@ -5655,6 +6119,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
         critique: critiqueText(critique, task),
         replaceId,
         style,
+        reviewAfter,
     };
     if (isThread) void generateThread(common);
     else void generateInterlude(common);
@@ -5669,7 +6134,7 @@ async function openSideDialog(task, { replaceId = '' } = {}) {
  *     · `establish`（定一部**新的**）→ 进度**归零**，章表第 1 条就是"接下来马上要发生的事"；
  *     · `evolve`（按玩家实际做的校准）→ **进度不动**，只改还没写的那几章。
  */
-async function generateEpic({ quiet = true, userText = '', force = false, mode = 'establish', diverged = '', entry = 0, critique = '', targetChapters = 0, keepChapters = null, adjustCurrent = false, style = undefined } = {}) {
+async function generateEpic({ quiet = true, userText = '', force = false, mode = 'establish', diverged = '', entry = 0, critique = '', targetChapters = 0, keepChapters = null, adjustCurrent = false, style = undefined, reviewAfter = false } = {}) {
     if (!mvu()?.getMvuData) {
         if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
         return false;
@@ -5698,23 +6163,24 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
     const resolvedTarget = mode === 'extend'
         ? Math.max(Math.min(24, (resolvedKeep ?? beforeWrittenSnapshot) + (resolvedAdjust ? 2 : (beforeTotalSnapshot > 0 ? 1 : 0))), Math.min(24, Math.round(toNumber(targetChapters, beforeTotalSnapshot + 1))))
         : 0;
+    const epicSystemPrompt = buildEpicSystemPrompt({
+        mode,
+        diverged,
+        tone: toneDirective(settings().tone),
+        chapter: mode === 'establish' ? 0 : Math.max(0, Math.round(toNumber(entry, 0))),
+        ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
+    });
+    const epicTaskOptsBase = {
+        replacingEpic: mode === 'establish',
+        epicMode: mode,
+        ...(style !== undefined ? { style } : {}),
+        ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
+    };
     try {
-        const raw = await askOracle({
+        let raw = await askOracle({
             task: 'epic',
-            taskOpts: {
-                replacingEpic: mode === 'establish',
-                critique,
-                epicMode: mode,
-                ...(style !== undefined ? { style } : {}),
-                ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
-            },
-            ephemeralSystem: buildEpicSystemPrompt({
-                mode,
-                diverged,
-                tone: toneDirective(settings().tone),
-                chapter: mode === 'establish' ? 0 : Math.max(0, Math.round(toNumber(entry, 0))),
-                ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
-            }),
+            taskOpts: { ...epicTaskOptsBase, critique },
+            ephemeralSystem: epicSystemPrompt,
             quiet,
             userText,
         });
@@ -5725,15 +6191,8 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
             console.info('[故事导演] 生成期间切换了聊天，这份篇章（属于旧聊天）没有落盘。');
             return false;
         }
-        const blocks = parseBlocks(raw, 'StoryEpic');
-        const epic = blocks.length ? epicFromBlock(blocks[blocks.length - 1], { chapter: progress }) : null;
-        // ★ 校准（evolve）、检查（audit）与重排扩充（extend）**都不许换名字**：这一部还叫这个名字 —— 已经写过的章挂在
-        //   它下面，中途改名就是用户看到的「大纲自己变了」。要换名字只有两条路：
-        //   ① 这一部写完了自动开新的一部（establish）；② 用户手动点「重新定篇章（换一部）」。
-        if (epic && (mode === 'evolve' || mode === 'audit' || mode === 'extend')) {
-            const keepTitle = String(unwrap(epicOf(rootOf())[EP.title]) ?? '').trim();
-            if (keepTitle) epic[EP.title] = keepTitle;
-        }
+        let blocks = parseBlocks(raw, 'StoryEpic');
+        let epic = blocks.length ? epicFromBlock(blocks[blocks.length - 1], { chapter: progress }) : null;
         if (!epic || !epicStarted(epic)) {
             // ★ 0.38.8：区块在、字段对不上时，把**它实际用的字段名**一并报出来（别只说「没解析到」）。
             const last = blocks.length ? blocks[blocks.length - 1] : '';
@@ -5743,6 +6202,59 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
                 : '');
             markFailed(key);
             return false;
+        }
+        if (reviewAfter && typeof maybeReviewAndRewriteDraft === 'function') {
+            endGenerate(generateToken);
+            const reviewed = await maybeReviewAndRewriteDraft({
+                task: 'epic',
+                raw,
+                draftText: wrapDraftBlock('StoryEpic', blocks[blocks.length - 1]),
+                styleFlags: style !== undefined ? style : pinnedStyleFlags('epic'),
+                userAsk: userText,
+                pinnedAsk: pinnedAskText('epic'),
+                userCritique: critique,
+                replacingEpic: mode === 'establish',
+                epicMode: mode,
+                keepChapters: resolvedKeep ?? (mode !== 'establish' ? beforeWrittenSnapshot : 0),
+                adjustCurrent: resolvedAdjust,
+                origin,
+                regenerateRaw: async (handoff) => {
+                    const rwToken = beginGenerate('重写·篇章', { quiet: false });
+                    if (!rwToken) return null;
+                    try {
+                        return await askOracle({
+                            task: 'epic',
+                            taskOpts: { ...epicTaskOptsBase, critique: handoff },
+                            ephemeralSystem: epicSystemPrompt,
+                            quiet: false,
+                            userText,
+                        });
+                    } finally { endGenerate(rwToken); }
+                },
+            });
+            if (reviewed?.cancelled) return false;
+            if (reviewed?.rewriteFailed) { toast('篇章重写失败，未改动当前状态。', 'warning'); return false; }
+            if (reviewed?.rewritten) {
+                raw = reviewed.raw;
+                blocks = parseBlocks(raw, 'StoryEpic');
+                epic = blocks.length ? epicFromBlock(blocks[blocks.length - 1], { chapter: progress }) : null;
+                if (!epic || !epicStarted(epic)) {
+                    const last = blocks.length ? blocks[blocks.length - 1] : '';
+                    const names = last ? recognizedFieldNames(last) : [];
+                    reportBlockFailure('StoryEpic', raw, names.length
+                        ? `区块在，但字段名/内容对不上 —— 我认出的字段是【${names.slice(0, 8).join('、')}】；这次要的是 \`标题:\` \`篇章:\` \`章内容:\``
+                        : '');
+                    markFailed(key);
+                    return false;
+                }
+            }
+        }
+        // ★ 校准（evolve）、检查（audit）与重排扩充（extend）**都不许换名字**：这一部还叫这个名字 —— 已经写过的章挂在
+        //   它下面，中途改名就是用户看到的「大纲自己变了」。要换名字只有两条路：
+        //   ① 这一部写完了自动开新的一部（establish）；② 用户手动点「重新定篇章（换一部）」。
+        if (epic && (mode === 'evolve' || mode === 'audit' || mode === 'extend')) {
+            const keepTitle = String(unwrap(epicOf(rootOf())[EP.title]) ?? '').trim();
+            if (keepTitle) epic[EP.title] = keepTitle;
         }
         // ★ 0.61.1 / 0.70.0：校准 / 检查 / 重排扩充**绝不许动已锁定章节**，也不许把进度打回去。
         const beforeEpic = epicOf(rootOf());
@@ -5811,7 +6323,7 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
 /**
  * 生成新的一章主线（面板按钮 / 自动开章 / 重排剩余拍共用）。keep>0 时保留前 keep 拍不动。
  */
-async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null, style = undefined } = {}) {
+async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null, style = undefined, reviewAfter = false } = {}) {
     // ★ 先把 keep 归一成**明确的数字**，后面所有判断与落盘都用它。
     //   undefined = 自动：保住这一章已经演过的拍，新拍接在后面（默认行为，防「重生成把进度打回第 1 拍」）；
     //   0 / restart: true = 整章重来；
@@ -5858,7 +6370,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     const origin = chatKey();
     const partialTarget = preserveActive ? Math.max(currentBeatCount, settings().beatTarget) : settings().beatTarget;
     try {
-        const raw = await askOracle({
+        let raw = await askOracle({
             task: 'chapter',
             regenerate,
             rejected,
@@ -5880,8 +6392,8 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
             console.info('[故事导演] 生成期间切换了聊天，这一章（属于旧聊天）没有落盘。');
             return false;
         }
-        const blocks = parseBlocks(raw, 'StoryChapters');
-        const chapter = blocks.length ? chapterFromBlock(blocks[blocks.length - 1], { index: Object.keys(settings().chapters || {}).length }) : null;
+        let blocks = parseBlocks(raw, 'StoryChapters');
+        let chapter = blocks.length ? chapterFromBlock(blocks[blocks.length - 1], { index: Object.keys(settings().chapters || {}).length }) : null;
         if (!chapter || (!chapter[MAIN_BEATS].length && keep <= 0)) {
             reportBlockFailure('StoryChapters', raw, chapter && !chapter[MAIN_BEATS].length
                 ? '区块在，但**拍列表是空的** —— `拍:` 那一行没写出来（或写得认不出来）'
@@ -5889,11 +6401,67 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
             markFailed(key);
             return false;
         }
-        const anchors = anchorsOf(chapter);
+        let anchors = anchorsOf(chapter);
         if (anchors.length !== chapter[MAIN_BEATS].length || anchors.some((anchor) => !anchor)) {
             reportBlockFailure('StoryChapters', raw, '剧情锚点缺失或与拍数不一致：每拍必须有一个同编号的非空锚点。本次结果未采用，请补齐后重试。');
             markFailed(key);
             return false;
+        }
+        if (reviewAfter && typeof maybeReviewAndRewriteDraft === 'function') {
+            endGenerate(generateToken);
+            const reviewed = await maybeReviewAndRewriteDraft({
+                task: 'chapter',
+                raw,
+                draftText: wrapDraftBlock('StoryChapters', blocks[blocks.length - 1]),
+                styleFlags: style !== undefined ? style : pinnedStyleFlags('chapter'),
+                userAsk: userText,
+                pinnedAsk: pinnedAskText('chapter'),
+                userCritique: critique,
+                keep,
+                preserveCurrent: preserveActive,
+                origin,
+                regenerateRaw: async (handoff) => {
+                    const rwToken = beginGenerate('重写·本章', { quiet: false });
+                    if (!rwToken) return null;
+                    try {
+                        return await askOracle({
+                            task: 'chapter',
+                            regenerate,
+                            rejected,
+                            keep,
+                            remaining: keep > 0 ? remainingBeatBudget(keep, partialTarget) : 0,
+                            quiet: false,
+                            userText,
+                            taskOpts: {
+                                critique: handoff, regenerate, keep,
+                                remaining: keep > 0 ? remainingBeatBudget(keep, partialTarget) : 0,
+                                ...(preserveActive ? { preserveCurrent: true } : {}),
+                                ...(style !== undefined ? { style } : {}),
+                            },
+                        });
+                    } finally { endGenerate(rwToken); }
+                },
+            });
+            if (reviewed?.cancelled) return false;
+            if (reviewed?.rewriteFailed) { toast('本章重写失败，未改动当前状态。', 'warning'); return false; }
+            if (reviewed?.rewritten) {
+                raw = reviewed.raw;
+                blocks = parseBlocks(raw, 'StoryChapters');
+                chapter = blocks.length ? chapterFromBlock(blocks[blocks.length - 1], { index: Object.keys(settings().chapters || {}).length }) : null;
+                if (!chapter || (!chapter[MAIN_BEATS].length && keep <= 0)) {
+                    reportBlockFailure('StoryChapters', raw, chapter && !chapter[MAIN_BEATS].length
+                        ? '区块在，但**拍列表是空的** —— `拍:` 那一行没写出来（或写得认不出来）'
+                        : '');
+                    markFailed(key);
+                    return false;
+                }
+                anchors = anchorsOf(chapter);
+                if (anchors.length !== chapter[MAIN_BEATS].length || anchors.some((anchor) => !anchor)) {
+                    reportBlockFailure('StoryChapters', raw, '剧情锚点缺失或与拍数不一致：每拍必须有一个同编号的非空锚点。本次结果未采用，请补齐后重试。');
+                    markFailed(key);
+                    return false;
+                }
+            }
         }
         if (settings().strengthenOutline === true) {
             const issue = anchors.map(outlineAnchorIssue).find(Boolean);
@@ -5919,7 +6487,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     }
 }
 
-async function generateThread({ quiet = true, userText = '', force = false, critique = '', replaceId = '', style = undefined } = {}) {
+async function generateThread({ quiet = true, userText = '', force = false, critique = '', replaceId = '', style = undefined, reviewAfter = false } = {}) {
     const key = `thread:${chatKey()}`;
     if (!force && isBackingOff(key)) return false;
     const generateToken = beginGenerate('支线', { quiet });
@@ -5927,16 +6495,44 @@ async function generateThread({ quiet = true, userText = '', force = false, crit
     if (quiet) toast('正在请故事神谕设计一条支线…');
     const origin = chatKey();
     try {
-        const raw = await askOracle({ task: 'thread', quiet, userText, taskOpts: { critique, ...(style !== undefined ? { style } : {}) } });
+        let raw = await askOracle({ task: 'thread', quiet, userText, taskOpts: { critique, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
             console.info('[故事导演] 生成期间切换了聊天，这条支线（属于旧聊天）没有落盘。');
             return false;
         }
-        const blocks = parseBlocks(raw, 'StoryThreads');
-        const thread = blocks.length ? threadFromBlock(blocks[blocks.length - 1], {}) : null;
+        let blocks = parseBlocks(raw, 'StoryThreads');
+        let thread = blocks.length ? threadFromBlock(blocks[blocks.length - 1], {}) : null;
         if (!thread) { reportBlockFailure('StoryThreads', raw); markFailed(key); return false; }
+        if (reviewAfter && typeof maybeReviewAndRewriteDraft === 'function') {
+            endGenerate(generateToken);
+            const reviewed = await maybeReviewAndRewriteDraft({
+                task: 'thread',
+                raw,
+                draftText: wrapDraftBlock('StoryThreads', blocks[blocks.length - 1]),
+                styleFlags: style !== undefined ? style : pinnedStyleFlags('thread'),
+                userAsk: userText,
+                pinnedAsk: pinnedAskText('thread'),
+                userCritique: critique,
+                origin,
+                regenerateRaw: async (handoff) => {
+                    const rwToken = beginGenerate('重写·支线', { quiet: false });
+                    if (!rwToken) return null;
+                    try {
+                        return await askOracle({ task: 'thread', quiet: false, userText, taskOpts: { critique: handoff, ...(style !== undefined ? { style } : {}) } });
+                    } finally { endGenerate(rwToken); }
+                },
+            });
+            if (reviewed?.cancelled) return false;
+            if (reviewed?.rewriteFailed) { toast('支线重写失败，未改动当前状态。', 'warning'); return false; }
+            if (reviewed?.rewritten) {
+                raw = reviewed.raw;
+                blocks = parseBlocks(raw, 'StoryThreads');
+                thread = blocks.length ? threadFromBlock(blocks[blocks.length - 1], {}) : null;
+                if (!thread) { reportBlockFailure('StoryThreads', raw); markFailed(key); return false; }
+            }
+        }
         clearFailed(key);
         // ★ 0.33.0：重生成 = **替换那一条**（同一个 id），不是再挂一条。
         thread.id = replaceId || nextId(threadsState().map((item) => item.id), 't');
@@ -5955,7 +6551,7 @@ async function generateThread({ quiet = true, userText = '', force = false, crit
     }
 }
 
-async function generateInterlude({ quiet = true, userText = '', force = false, critique = '', replaceId = '', style = undefined } = {}) {
+async function generateInterlude({ quiet = true, userText = '', force = false, critique = '', replaceId = '', style = undefined, reviewAfter = false } = {}) {
     const key = `interlude:${chatKey()}`;
     if (!force && isBackingOff(key)) return false;
     const generateToken = beginGenerate('插曲', { quiet });
@@ -5965,16 +6561,44 @@ async function generateInterlude({ quiet = true, userText = '', force = false, c
     try {
         // ⚠ 必须用 task:'side'（小插曲）。'interlude' 现在是**间章**那条通道，
         //    用错会让不占幕的小插曲生成出一整章的数据结构。
-        const raw = await askOracle({ task: 'side', quiet, userText, taskOpts: { critique, ...(style !== undefined ? { style } : {}) } });
+        let raw = await askOracle({ task: 'side', quiet, userText, taskOpts: { critique, ...(style !== undefined ? { style } : {}) } });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
         if (raw === null) { markFailed(key); return false; }
         if (origin && chatKey() !== origin) {
             console.info('[故事导演] 生成期间切换了聊天，这条插曲（属于旧聊天）没有落盘。');
             return false;
         }
-        const blocks = parseBlocks(raw, 'StoryInterlude');
-        const interlude = blocks.length ? interludeFromBlock(blocks[blocks.length - 1], {}) : null;
+        let blocks = parseBlocks(raw, 'StoryInterlude');
+        let interlude = blocks.length ? interludeFromBlock(blocks[blocks.length - 1], {}) : null;
         if (!interlude) { reportBlockFailure('StoryInterlude', raw); markFailed(key); return false; }
+        if (reviewAfter && typeof maybeReviewAndRewriteDraft === 'function') {
+            endGenerate(generateToken);
+            const reviewed = await maybeReviewAndRewriteDraft({
+                task: 'side',
+                raw,
+                draftText: wrapDraftBlock('StoryInterlude', blocks[blocks.length - 1]),
+                styleFlags: style !== undefined ? style : pinnedStyleFlags('side'),
+                userAsk: userText,
+                pinnedAsk: pinnedAskText('side'),
+                userCritique: critique,
+                origin,
+                regenerateRaw: async (handoff) => {
+                    const rwToken = beginGenerate('重写·插曲', { quiet: false });
+                    if (!rwToken) return null;
+                    try {
+                        return await askOracle({ task: 'side', quiet: false, userText, taskOpts: { critique: handoff, ...(style !== undefined ? { style } : {}) } });
+                    } finally { endGenerate(rwToken); }
+                },
+            });
+            if (reviewed?.cancelled) return false;
+            if (reviewed?.rewriteFailed) { toast('插曲重写失败，未改动当前状态。', 'warning'); return false; }
+            if (reviewed?.rewritten) {
+                raw = reviewed.raw;
+                blocks = parseBlocks(raw, 'StoryInterlude');
+                interlude = blocks.length ? interludeFromBlock(blocks[blocks.length - 1], {}) : null;
+                if (!interlude) { reportBlockFailure('StoryInterlude', raw); markFailed(key); return false; }
+            }
+        }
         clearFailed(key);
         // ★ 0.33.0：重生成 = **替换那一条**（同一个 id），不是再挂一条。
         interlude.id = replaceId || nextId(interludesState().map((item) => item.id), 'i');
@@ -7412,6 +8036,7 @@ function renderNowTab() {
                 : '<li class="sd-empty">这段间章还没有日常画面。</li>'}</ul>
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-regen-interlude" title="换一批日常素材（当前这段作废）；点开可以先写要求与朱批，再让神谕重生成">换一段间章</button>
+                <button type="button" class="sd-btn sd-review-interlude" title="先由审稿编辑审一遍当前这段间章，确认修改单后再重写">🔍 审稿并重写</button>
                 <button type="button" class="sd-btn sd-end-interlude" title="现在收掉间章，接着开主线的新一章">现在回主线</button>
                 <button type="button" class="sd-btn sd-next-ilbeat" title="模型忘了写「这个画面演过了」时，手动推进一个">手动推进一个画面</button>
                 <button type="button" class="sd-btn sd-prev-ilbeat" title="这个画面演歪了：退回上一个画面重演（画面号 -1，清掉「已落」）">退回一个画面</button>
@@ -7422,8 +8047,10 @@ function renderNowTab() {
             <ul class="sd-beats">${beatRows}</ul>${subdivBlock}
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-generate-chapter" title="${startNext ? '将已演完的当前章记入章节史并推进篇章进度，按当前处境设计下一章的拍列表' : '按当前处境重写整章的拍（拍号会回到第 1 拍）'}">${startNext ? '设计下一章' : '重新生成本章'}</button>
+                ${beats.length && !startNext ? '<button type="button" class="sd-btn sd-review-chapter" title="先由审稿编辑审一遍当前章拍表（自动锁住已演拍不动），弹出修改单确认后再重写">🔍 审稿并重写本章</button>' : ''}
                 <button type="button" class="sd-btn sd-subdiv-beat" title="一拍一层楼写不细 / 写不完：先分析这一拍，再把它展开成几段（一段一层楼，允许补新细节）；也可以提前给还没演到的拍排好，演到时自动生效" ${beat <= beats.length ? '' : 'disabled'}>${subdiv ? '重新细分这一拍' : '细分一拍'}</button>
-                ${subdiv ? `<button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束细分（回主线）</button>` : ''}
+                ${subdiv ? `<button type="button" class="sd-btn sd-review-subdiv" data-beat="${subdiv.beat}" title="专审当前这一拍的【导演着墨】（严查人设 OOC、段尾写死与空泛心理），弹出修改单确认后再重写">🔍 审稿并重写细分</button>
+                <button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束细分（回主线）</button>` : ''}
                 <button type="button" class="sd-btn sd-force-open" title="跳过等待，现在就定篇章 + 开第一章">立刻开篇</button>
                 <button type="button" class="sd-btn sd-next-beat" title="${subdiv ? '正文模型忘了写「本拍已落」时，手动推进一段（最后一段推完，这一拍就落地）' : '正文模型忘了写「本拍已落」时，手动把它推进一拍'}">${subdiv ? '手动推进一段' : '手动推进一拍'}</button>
                 <button type="button" class="sd-btn sd-prev-beat" title="${subdiv ? '这一段演歪了 / 演早了：退回上一段重演（段号 -1）；已经在第 1 段就退回上一拍' : '这一拍演歪了 / 演早了：退回上一拍重演（拍号 -1，清掉「已落」）'}">${subdiv ? '退回一段' : '退回一拍'}</button>
@@ -7518,6 +8145,12 @@ function renderNowTab() {
         // ★ 0.50.0：跟「重新生成本章」「重新定篇章」同款：要求 + 朱批，然后再生成。
         void openInterludeDialog({ regenerate: true });
     });
+    host.querySelector('.sd-review-interlude')?.addEventListener('click', () => { void reviewSavedPlan('interlude'); });
+    host.querySelector('.sd-review-chapter')?.addEventListener('click', () => { void reviewSavedPlan('chapter'); });
+    host.querySelector('.sd-review-subdiv')?.addEventListener('click', (event) => {
+        const no = Math.round(toNumber(event.currentTarget?.dataset?.beat, 0));
+        void reviewSavedPlan('subdiv', { beat: no });
+    });
     host.querySelector('.sd-end-interlude')?.addEventListener('click', () => {
         void endInterludeNow();
     });
@@ -7560,6 +8193,7 @@ function renderMainTab() {
             const now = currentBeat(main);
             const state = no < now ? '已演完（可退回重演）' : (no === now ? `正在演第 ${Math.min(entry.current, entry.items.length)}/${entry.items.length} 段` : '演到时自动生效');
             return `<li class="sd-beat">${esc(`第 ${no} 拍 · ${entry.title || '（未命名）'} · ${entry.items.length} 段 · ${state}`)}`
+                + ` <button type="button" class="sd-btn sd-review-subdiv-item" data-beat="${no}" title="专审这一拍细分的【导演着墨】（严查 OOC 与段尾写死），确认修改单后再重写">🔍 审稿并重写</button>`
                 + ` <button type="button" class="sd-btn sd-drop-subdiv" data-beat="${no}" title="丢掉这一拍的细分（不影响拍表）">丢弃</button></li>`;
         }).join('')}</ul>`
         : '<p class="sd-empty">还没有细分。</p>';
@@ -7584,6 +8218,7 @@ function renderMainTab() {
                 <button type="button" class="sd-btn sd-save-main">保存这一章</button>
                 <button type="button" class="sd-btn sd-generate-chapter" title="按当前处境重写整章的拍 —— 拍号会回到第 1 拍">重新生成本章</button>
                 <button type="button" class="sd-btn sd-regen-rest" title="不动已经演过的拍，只把第 ${currentBeat(main)} 拍起的剩余内容重新设计">只重排剩下的拍</button>
+                ${beats.length ? '<button type="button" class="sd-btn sd-review-chapter" title="先由审稿编辑审一遍当前拍表（自动锁住已演拍不动），确认修改单后再重写">🔍 审稿并重写</button>' : ''}
             </div>
             <p class="sd-note">⚠ <b>重新生成本章</b>会把拍号退回第 1 拍（整章重演）；只想改后面几拍就用<b>只重排剩下的拍</b>。
             这两种都会**丢掉被重排那几拍上已经排好的细分**（分镜是按旧拍写的，留着只会对不上）。</p>
@@ -7611,6 +8246,13 @@ function renderMainTab() {
     host.querySelector('.sd-save-main')?.addEventListener('click', () => { void saveMainFromForm(); });
     host.querySelector('.sd-generate-chapter')?.addEventListener('click', () => { void openChapterDialog({ regenerate: true }); });
     host.querySelector('.sd-regen-rest')?.addEventListener('click', () => { void openRemainingReplanDialog(); });
+    host.querySelector('.sd-review-chapter')?.addEventListener('click', () => { void reviewSavedPlan('chapter'); });
+    host.querySelectorAll('.sd-review-subdiv-item').forEach((button) => {
+        button.addEventListener('click', () => {
+            const no = Math.round(toNumber(button.dataset.beat, 0));
+            if (no) void reviewSavedPlan('subdiv', { beat: no });
+        });
+    });
     // ★ 0.52.0：细分入口也放到主线页（跟「当前」页同一个弹窗、同一份数据）
     host.querySelector('.sd-subdiv-beat')?.addEventListener('click', () => { void openSubdivDialog({ regenerate: false }); });
     host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
@@ -7658,6 +8300,7 @@ function renderSideTab() {
             <p class="sd-line"><b>落点</b>${esc(String(unwrap(item[THREAD_FIELDS.land]) ?? ''))}</p>
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-thread-regen" data-id="${esc(item.id)}">重新生成</button>
+                <button type="button" class="sd-btn sd-review-thread" data-id="${esc(item.id)}">🔍 审稿并重写</button>
                 <button type="button" class="sd-btn sd-thread-done" data-id="${esc(item.id)}">标记完成</button>
                 <button type="button" class="sd-btn sd-thread-drop" data-id="${esc(item.id)}">删除</button>
             </div>
@@ -7675,6 +8318,7 @@ function renderSideTab() {
             <p class="sd-line sd-dim"><b>接在</b>${esc(String(unwrap(item[INTERLUDE_FIELDS.after]) ?? ''))}</p>
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-interlude-regen" data-id="${esc(item.id)}">重新生成</button>
+                <button type="button" class="sd-btn sd-review-side" data-id="${esc(item.id)}">🔍 审稿并重写</button>
                 <button type="button" class="sd-btn sd-interlude-done" data-id="${esc(item.id)}">标记已演</button>
                 <button type="button" class="sd-btn sd-interlude-drop" data-id="${esc(item.id)}">删除</button>
             </div>
@@ -7701,8 +8345,14 @@ function renderSideTab() {
     host.querySelectorAll('.sd-thread-regen').forEach((button) => button.addEventListener('click', () => {
         void openSideDialog('thread', { replaceId: button.dataset.id });
     }));
+    host.querySelectorAll('.sd-review-thread').forEach((button) => button.addEventListener('click', () => {
+        void reviewSavedPlan('thread', { replaceId: button.dataset.id });
+    }));
     host.querySelectorAll('.sd-interlude-regen').forEach((button) => button.addEventListener('click', () => {
         void openSideDialog('side', { replaceId: button.dataset.id });
+    }));
+    host.querySelectorAll('.sd-review-side').forEach((button) => button.addEventListener('click', () => {
+        void reviewSavedPlan('side', { replaceId: button.dataset.id });
     }));
     host.querySelectorAll('.sd-thread-done').forEach((button) => button.addEventListener('click', () => {
         void patchEntry('支线', button.dataset.id, { [THREAD_FIELDS.status]: STATUS_DONE, [THREAD_FIELDS.done]: true, [THREAD_FIELDS.ended]: new Date().toISOString() }).then(() => { syncMainInjection(); render(); });
@@ -7832,6 +8482,60 @@ function renderSetTab() {
                 <div class="sd-row"><button type="button" class="sd-btn sd-check-oracle">重新探测</button></div>
             </div>
             <p class="sd-note">面板按钮与自动生成走的是 <code>StoryOracleAPI.run()</code>——<b>裸模型调用、不会自带上下文</b>，所以插件自己把世界书、近期对话与当前变量拼给它。要让它自己读设定，就在神谕窗口用「故事导演」模式聊。</p>
+        </div>
+        <div class="sd-card sd-critic-cfg">
+            <div class="sd-card-head">
+                <span class="sd-card-title">审稿与重写（独立审稿连接）</span>
+                <span class="sd-chip sd-critic-chip">${esc(typeof describeCriticApiConfig === 'function' ? describeCriticApiConfig(s.criticApi) : '复用故事神谕')}</span>
+            </div>
+            <p class="sd-note">点击面板上的「🔍 审稿并重写」，或在任意要求弹窗里勾选「生成后先审稿」时，先由审稿模型按「通用审校内核 + 层级规则 + 微澜/绯慕专项核验」出具修改意见单并弹出确认框，由你删改确认后再执行重写。留空即复用「故事神谕」，也可换用逻辑更强的独立审稿模型。</p>
+            <label class="sd-switch"><input name="review-after-default" type="checkbox"> 所有要求弹窗<b>默认勾选</b>「生成后先审稿再落盘」</label>
+            <label class="sd-field"><span>审稿模型来源</span><select name="critic-mode">
+                ${Object.entries(typeof CRITIC_API_MODES === 'object' ? CRITIC_API_MODES : { oracle: '复用故事神谕（默认）' }).map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join('')}
+            </select></label>
+            <div class="sd-critic-profile-box"${s.criticApi?.mode === 'connection_profile' ? '' : ' hidden'}>
+                <label class="sd-field"><span>选择酒馆连接配置（Connection Profile）</span>
+                    <div class="sd-row">
+                        <select name="critic-profile"></select>
+                        <button type="button" class="sd-btn sd-critic-refresh-profiles">刷新列表</button>
+                    </div>
+                </label>
+            </div>
+            <div class="sd-critic-custom-box"${s.criticApi?.mode === 'custom_openai' ? '' : ' hidden'}>
+                <label class="sd-field"><span>API Base URL（OpenAI 兼容，例：<code>https://api.example.com/v1</code>）</span><input name="critic-url" placeholder="https://api.example.com/v1"></label>
+                <label class="sd-field"><span>API Key</span><input name="critic-key" type="password" autocomplete="off" placeholder="sk-..."></label>
+                <label class="sd-field"><span>模型名称</span>
+                    <div class="sd-row">
+                        <input name="critic-model" list="sd-critic-models" placeholder="gpt-4.1 / claude-sonnet-4 / deepseek-reasoner">
+                        <datalist id="sd-critic-models"></datalist>
+                        <button type="button" class="sd-btn sd-critic-fetch-models">拉取模型</button>
+                    </div>
+                </label>
+                <div class="sd-row">
+                    <label class="sd-field"><span>推理强度（reasoning_effort，可留空）</span><input name="critic-effort" placeholder="low / medium / high"></label>
+                    <label class="sd-switch"><input name="critic-stream" type="checkbox"> 启用流式接收</label>
+                </div>
+            </div>
+            <div class="sd-row">
+                <label class="sd-field"><span>温度（留空＝默认 0.4）</span><input name="critic-temp" type="number" min="0" max="2" step="0.1" placeholder="默认 0.4"></label>
+                <label class="sd-field"><span>最大输出 tokens</span><input name="critic-max-tokens" type="number" min="512" max="32768" step="256"></label>
+                <label class="sd-field"><span>超时（秒）</span><input name="critic-timeout" type="number" min="10" max="600" step="10"></label>
+            </div>
+            <div class="sd-row">
+                <button type="button" class="sd-btn sd-critic-test">测试审稿连接</button>
+                <span class="sd-note sd-critic-test-out"></span>
+            </div>
+            <details class="sd-fold">
+                <summary>查看 / 微调「通用审稿核心提示词」（留空＝使用内置魔改版）</summary>
+                <div class="sd-fold-body">
+                    <p class="sd-note">默认内容已融合 <code>Auto-Rewrite-Studio</code> 的全维审校准则（反 OOC / 反标签化 / 反媚主角 / 反事先排练 / 保留亮点与做减法 / 心理与互动真实度）。下方输入框仅控制通用核心；各层级的粒度豁免规则与「微澜/绯慕」动态核验条款会自动叠加。</p>
+                    <textarea name="critic-system-prompt" rows="12" placeholder="留空即使用内置默认审稿核心提示词"></textarea>
+                    <div class="sd-row">
+                        <button type="button" class="sd-btn sd-critic-fill-default">填入内置默认全文以便修改</button>
+                        <button type="button" class="sd-btn sd-critic-reset-prompt">恢复默认（清空自定义）</button>
+                    </div>
+                </div>
+            </details>
         </div>
         <div class="sd-card">
             <div class="sd-card-head"><span class="sd-card-title">外观</span></div>
@@ -7970,6 +8674,132 @@ function renderSetTab() {
         render();
     });
     host.querySelector('.sd-refresh-book')?.addEventListener('click', () => { void updateWorldInfoList().then(() => { render(); toast('世界书列表已刷新。', 'info'); }); });
+
+    // ★ 0.74.0：独立审稿连接与通用审稿核心提示词绑定
+    bind('review-after-default', 'reviewAfterGenerateDefault');
+    if (typeof normalizeCriticApiConfig !== 'function') return;
+    const criticCfg = normalizeCriticApiConfig(s.criticApi);
+    s.criticApi = criticCfg;
+    const criticChip = host.querySelector('.sd-critic-chip');
+    const criticModeEl = host.querySelector(t('critic-mode'));
+    const criticProfileBox = host.querySelector('.sd-critic-profile-box');
+    const criticCustomBox = host.querySelector('.sd-critic-custom-box');
+    const criticProfileEl = host.querySelector(t('critic-profile'));
+    const criticUrlEl = host.querySelector(t('critic-url'));
+    const criticKeyEl = host.querySelector(t('critic-key'));
+    const criticModelEl = host.querySelector(t('critic-model'));
+    const criticEffortEl = host.querySelector(t('critic-effort'));
+    const criticStreamEl = host.querySelector(t('critic-stream'));
+    const criticTempEl = host.querySelector(t('critic-temp'));
+    const criticMaxTokEl = host.querySelector(t('critic-max-tokens'));
+    const criticTimeoutEl = host.querySelector(t('critic-timeout'));
+    const criticSysEl = host.querySelector(t('critic-system-prompt'));
+    const criticTestOut = host.querySelector('.sd-critic-test-out');
+    const syncCriticMeta = () => {
+        s.criticApi = normalizeCriticApiConfig(s.criticApi);
+        save();
+        if (criticChip) criticChip.textContent = describeCriticApiConfig(s.criticApi);
+        if (criticProfileBox) criticProfileBox.hidden = s.criticApi.mode !== 'connection_profile';
+        if (criticCustomBox) criticCustomBox.hidden = s.criticApi.mode !== 'custom_openai';
+    };
+    const fillCriticProfiles = () => {
+        if (!criticProfileEl) return;
+        const profiles = listConnectionProfiles();
+        const opts = ['<option value="">（请选择一条连接配置）</option>']
+            .concat(profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.model ? ` · ${esc(p.model)}` : ''}</option>`));
+        criticProfileEl.innerHTML = opts.join('');
+        criticProfileEl.value = s.criticApi.profileId || '';
+    };
+    fillCriticProfiles();
+    if (criticModeEl) {
+        criticModeEl.value = criticCfg.mode;
+        criticModeEl.addEventListener('change', () => { s.criticApi.mode = criticModeEl.value; syncCriticMeta(); });
+    }
+    criticProfileEl?.addEventListener('change', () => { s.criticApi.profileId = criticProfileEl.value; syncCriticMeta(); });
+    host.querySelector('.sd-critic-refresh-profiles')?.addEventListener('click', () => {
+        fillCriticProfiles();
+        syncCriticMeta();
+        toast('已刷新酒馆连接配置列表。', 'info');
+    });
+    if (criticUrlEl) {
+        criticUrlEl.value = criticCfg.customApi.url;
+        criticUrlEl.addEventListener('input', () => { s.criticApi.customApi.url = criticUrlEl.value.trim(); syncCriticMeta(); });
+    }
+    if (criticKeyEl) {
+        criticKeyEl.value = criticCfg.customApi.key;
+        criticKeyEl.addEventListener('input', () => { s.criticApi.customApi.key = criticKeyEl.value.trim(); syncCriticMeta(); });
+    }
+    if (criticModelEl) {
+        criticModelEl.value = criticCfg.customApi.model;
+        criticModelEl.addEventListener('input', () => { s.criticApi.customApi.model = criticModelEl.value.trim(); syncCriticMeta(); });
+    }
+    if (criticEffortEl) {
+        criticEffortEl.value = criticCfg.customApi.reasoningEffort;
+        criticEffortEl.addEventListener('input', () => { s.criticApi.customApi.reasoningEffort = criticEffortEl.value.trim(); syncCriticMeta(); });
+    }
+    if (criticStreamEl) {
+        criticStreamEl.checked = criticCfg.customApi.stream;
+        criticStreamEl.addEventListener('change', () => { s.criticApi.customApi.stream = criticStreamEl.checked; syncCriticMeta(); });
+    }
+    if (criticTempEl) {
+        criticTempEl.value = criticCfg.temperature === '' ? '' : String(criticCfg.temperature);
+        criticTempEl.addEventListener('input', () => { s.criticApi.temperature = criticTempEl.value; syncCriticMeta(); });
+    }
+    if (criticMaxTokEl) {
+        criticMaxTokEl.value = String(criticCfg.maxTokens);
+        criticMaxTokEl.addEventListener('change', () => { s.criticApi.maxTokens = Number(criticMaxTokEl.value); syncCriticMeta(); });
+    }
+    if (criticTimeoutEl) {
+        criticTimeoutEl.value = String(criticCfg.timeoutSec);
+        criticTimeoutEl.addEventListener('change', () => { s.criticApi.timeoutSec = Number(criticTimeoutEl.value); syncCriticMeta(); });
+    }
+    if (criticSysEl) {
+        criticSysEl.value = criticCfg.customSystemPrompt;
+        criticSysEl.addEventListener('input', () => { s.criticApi.customSystemPrompt = criticSysEl.value; syncCriticMeta(); });
+    }
+    host.querySelector('.sd-critic-fill-default')?.addEventListener('click', () => {
+        if (!criticSysEl) return;
+        criticSysEl.value = DEFAULT_DIRECTOR_CRITIC_CORE;
+        s.criticApi.customSystemPrompt = DEFAULT_DIRECTOR_CRITIC_CORE;
+        syncCriticMeta();
+        toast('已填入内置默认审稿核心提示词，可以直接修改。', 'info');
+    });
+    host.querySelector('.sd-critic-reset-prompt')?.addEventListener('click', () => {
+        if (criticSysEl) criticSysEl.value = '';
+        s.criticApi.customSystemPrompt = '';
+        syncCriticMeta();
+        toast('已清空自定义，恢复使用内置默认审稿提示词。', 'success');
+    });
+    host.querySelector('.sd-critic-fetch-models')?.addEventListener('click', async () => {
+        const listEl = host.querySelector('#sd-critic-models');
+        if (criticTestOut) criticTestOut.textContent = '正在拉取模型列表…';
+        try {
+            const models = await fetchCriticCustomModels({
+                url: s.criticApi.customApi.url,
+                key: s.criticApi.customApi.key,
+            });
+            if (listEl) listEl.innerHTML = models.map((id) => `<option value="${esc(id)}"></option>`).join('');
+            if (criticTestOut) criticTestOut.textContent = `✓ 已拉取 ${models.length} 个模型（在上方输入框下拉选择）`;
+            toast(`已拉取 ${models.length} 个可用模型。`, 'success');
+        } catch (err) {
+            const msg = String(err?.message || err || '未知错误');
+            if (criticTestOut) criticTestOut.textContent = `✗ ${msg}`;
+            toast(`拉取模型失败：${msg}`, 'warning');
+        }
+    });
+    host.querySelector('.sd-critic-test')?.addEventListener('click', async () => {
+        if (criticTestOut) criticTestOut.textContent = '正在测试连接…';
+        try {
+            const res = await testCriticConnection(s.criticApi, { oracleApi });
+            const sec = (res.elapsedMs / 1000).toFixed(1);
+            if (criticTestOut) criticTestOut.textContent = `✓ 连通（${sec}s）：${res.preview}`;
+            toast(`审稿连接测试成功（${sec}s）。`, 'success');
+        } catch (err) {
+            const msg = String(err?.message || err || '未知错误');
+            if (criticTestOut) criticTestOut.textContent = `✗ ${msg}`;
+            toast(`审稿连接测试失败：${msg}`, 'error');
+        }
+    });
 }
 
 /** 世界书档位：full 全开 / lite 关掉写作纪律 / vars 只留变量契约。 */
@@ -8339,6 +9169,7 @@ async function openRemainingReplanDialog() {
             <textarea data-field="ask" rows="6" placeholder="例如：&#10;· 剩下的拍少写打斗，多写试探和人情&#10;· 后半段别一上来就摊牌，慢慢来">${esc(pinnedChapter)}</textarea>
         </label>
         ${renderStyleFlavorControls(pinnedChapterStyle, 'chapter')}
+        ${renderReviewOptionControl()}
         <label class="sd-dialog-field">
             <span>朱批 —— 原计划的剩余拍<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 剩的拍太快，第 3 拍就摊牌了&#10;· 地点接不上刚才的现场&#10;· 全是打斗，我要的是人情和试探"></textarea>
@@ -8362,17 +9193,18 @@ async function openRemainingReplanDialog() {
     if (!picked.go) return;
     const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
     const style = readStyleFlagsFromFields(picked.fields);
+    const reviewAfter = readReviewFlagFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.pin) {
         if (ask || hasStyleFlags(style)) { pinAsk({ task: 'chapter', ask, style }); toast('已记住这一章的要求 —— 以后重生成都会带上它。', 'success'); }
         else { clearPin('chapter'); }
     }
-    await regenerateRemainingBeats({ ask, critique, style });
+    await regenerateRemainingBeats({ ask, critique, style, reviewAfter });
     return;
 }
 
 /** 只重排剩下的拍（已演过的不动）。 */
-async function regenerateRemainingBeats({ ask = '', critique = '', style = undefined } = {}) {
+async function regenerateRemainingBeats({ ask = '', critique = '', style = undefined, reviewAfter = false } = {}) {
     const main = mainState();
     const beats = beatsOf(main);
     const beat = currentBeat(main);
@@ -8395,7 +9227,7 @@ async function regenerateRemainingBeats({ ask = '', critique = '', style = undef
         `请按现在的处境与用户要求重新设计，并且**只给剩余的拍**（目标 ${budget} 拍${budget > 1 ? `，确不宜续排或停在重大危机路口时最多允许少 1 拍即 ${minGoal}~${budget} 拍` : ''}，不要超过 ${budget} 拍）。`,
         '章标题 / 分卷 / 范围 / 章目标 通常照原样给回（可以微调措辞；若用户要求或朱批明确调整了本章走向，也可随之调整）。',
     ].filter(Boolean).join('\n');
-    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter'), style });
+    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter'), style, reviewAfter });
 }
 
 async function clearStory() {
@@ -8915,6 +9747,7 @@ function renderInterludeTab(host = panel?.querySelector('.sd-main-tab')) {
                 <button type="button" class="sd-btn sd-next-ilbeat">手动推进一个画面</button>
                 <button type="button" class="sd-btn sd-end-interlude">现在回主线</button>
                 <button type="button" class="sd-btn sd-regen-interlude" title="换一批日常素材（当前这段作废）；点开可以先写要求与朱批，再让神谕重生成">换一段间章</button>
+                <button type="button" class="sd-btn sd-review-interlude" title="先由审稿编辑审一遍当前这段间章，确认修改单后再重写">🔍 审稿并重写</button>
             </div>
         </div>
         ${history.length ? `<div class="sd-card"><div class="sd-card-head"><span class="sd-card-title">走过的章</span></div><p class="sd-note">${esc(history.join(' → '))}</p></div>` : ''}`;
@@ -8924,6 +9757,7 @@ function renderInterludeTab(host = panel?.querySelector('.sd-main-tab')) {
     host.querySelector('.sd-prev-ilbeat')?.addEventListener('click', () => { void manualRewindInterludeBeat(); });
     host.querySelector('.sd-end-interlude')?.addEventListener('click', () => { void endInterludeNow(); });
     host.querySelector('.sd-regen-interlude')?.addEventListener('click', () => { void openInterludeDialog({ regenerate: true }); });
+    host.querySelector('.sd-review-interlude')?.addEventListener('click', () => { void reviewSavedPlan('interlude'); });
 }
 
 /** 保存间章手改（标题 / 场合 / 日常画面）。 */
@@ -9684,6 +10518,7 @@ function renderEpicTab() {
                 <button type="button" class="sd-btn sd-btn-primary sd-save-epic">保存篇章</button>
                 <button type="button" class="sd-btn sd-extend-epic" title="保留前面已演（或当前正在演）的章不动，重排后续章节并可增加整章（自动协调高潮与起伏）">重排后续 / 扩充加章</button>
                 <button type="button" class="sd-btn sd-evolve-epic" title="剧情走偏时，按当前进度把还没写的几章重新校准回来（总章数不变）">按现在的情况重新校准</button>
+                <button type="button" class="sd-btn sd-review-epic" title="先由审稿编辑审一遍当前篇章（自动锁住已演章不动，重点查五阶关系锁、套路重复与第 1 章衔接），确认修改单后再重写">🔍 审稿并重写</button>
                 <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
                 ${epicHistoryCount() ? `<button type="button" class="sd-btn sd-epic-undo" title="回到上一次被覆盖之前的那一版；当前这版会留进历史，随时能再切回来">↩ 回到上一版</button>` : ''}
                 <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
@@ -9714,6 +10549,9 @@ function renderEpicTab() {
     });
     host.querySelector('.sd-evolve-epic')?.addEventListener('click', () => {
         void openEpicDialog({ mode: 'evolve', entry: written });
+    });
+    host.querySelector('.sd-review-epic')?.addEventListener('click', () => {
+        void reviewSavedPlan('epic');
     });
     host.querySelector('.sd-rebuild-epic')?.addEventListener('click', () => {
         void openEpicDialog({ mode: 'establish', entry: 0 });
