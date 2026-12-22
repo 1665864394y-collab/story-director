@@ -2491,6 +2491,17 @@ export function nsHasState(ns) {
   if (main) {
     if (String(unwrap(main[MAIN_TITLE]) ?? '').trim()) return true;
     if (beatsOf(main).length) return true;
+    if (Object.keys(subdivTable(main)).length) return true;
+  }
+  const il = isPlainObject(ns[INTERLUDE]) ? ns[INTERLUDE] : null;
+  if (il) {
+    if (truthy(il[IL.active])) return true;
+    if (String(unwrap(il[IL.title]) ?? '').trim()) return true;
+    if (interludeBeatsOf(il).length) return true;
+  }
+  for (const kind of ['支线', '插曲']) {
+    const box = isPlainObject(ns[kind]) ? ns[kind] : null;
+    if (box && Object.keys(box).some((key) => !key.startsWith('$') && isPlainObject(box[key]))) return true;
   }
   const history = isPlainObject(ns['章节史']) ? ns['章节史'] : null;
   return !!history && Object.keys(history).some((key) => /^\d+$/.test(key));

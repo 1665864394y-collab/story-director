@@ -87,7 +87,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.74.0';
+const VERSION = '0.74.1';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -470,6 +470,7 @@ const DEFAULT = {
     /** 运行游标（每个聊天一份切片，随聊天切换）。 */
     run: {
         chatId: '',
+        rebasedForChat: '',
         replyClockVersion: 1,
         /**
          * ★ **就位基准**：插件开始管这个聊天时的 AI 回复数。
@@ -778,9 +779,60 @@ const PORTABLE_RUN_KEYS = [
     'setupNote', 'beatNote',
 ];
 
+/** 把顶层实时剧情状态同步挂回当前切片槽位，防止页面刷新反序列化或局部重赋值后顶层与 s.chats[key] 断链。 */
+function syncActiveSlice(s = store()) {
+    if (!isPlainObject(s)) return false;
+    const key = s.chatSliceKey || activeSliceKey(s);
+    if (!key) return false;
+    if (!isPlainObject(s.chats)) s.chats = {};
+    s.chats[key] = { run: s.run, chapters: s.chapters, story: s.story };
+    return true;
+}
+
+/** 双向合并 s.chapters 与 story.章节史，避免跨卡迁移 / 导出导入时丢失任一侧的章节史。 */
+function reconcileChapterHistory(story, chapters) {
+    const merged = {};
+    const collect = (box) => {
+        if (!isPlainObject(box)) return;
+        for (const [k, v] of Object.entries(box)) {
+            if (/^\d+$/.test(k) && isPlainObject(v)) merged[k] = JSON.parse(JSON.stringify(v));
+        }
+    };
+    collect(chapters);
+    collect(story?.章节史);
+    const keys = Object.keys(merged).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+    while (keys.length > 8) delete merged[String(keys.shift())];
+    const nextChapters = JSON.parse(JSON.stringify(merged));
+    if (isPlainObject(story)) {
+        const prevMeta = isPlainObject(story.章节史?.$meta) ? story.章节史.$meta : { extensible: true };
+        story.章节史 = { $meta: { ...prevMeta, extensible: true }, ...JSON.parse(JSON.stringify(merged)) };
+    }
+    return nextChapters;
+}
+
+/** 跨卡 / 跨聊天切换时，把未完结支线的数字楼层游标对齐到新聊天当前回复数，防止被误判超期自动收尾。 */
+function rebaseStoryForCurrentChat(story, count = aiMessageCount()) {
+    if (!isPlainObject(story) || !isPlainObject(story.支线)) return false;
+    let changed = false;
+    const target = String(Math.max(0, Math.round(Number(count) || 0)));
+    for (const [id, entry] of Object.entries(story.支线)) {
+        if (id.startsWith('$') || !isPlainObject(entry)) continue;
+        const status = String(display(entry[THREAD_FIELDS.status] ?? '')).trim();
+        if (status === STATUS_DONE || status === STATUS_STALLED || status === STATUS_SKIPPED) continue;
+        const started = entry[THREAD_FIELDS.started];
+        const raw = String(unwrap(started) ?? '').trim();
+        if (!/^\d+$/.test(raw) || raw === target) continue;
+        if (isPlainObject(started)) started.value = target;
+        else entry[THREAD_FIELDS.started] = target;
+        changed = true;
+    }
+    return changed;
+}
+
 function rebaseRunForCurrentChat(rt, { key = chatKey(), count = aiMessageCount(), main = null, interlude = null } = {}) {
     if (!isPlainObject(rt)) return rt;
     rt.chatId = key || '';
+    rt.rebasedForChat = key || '';
     rt.replyClockVersion = 1;
     rt.armedAt = count;
     rt.lastCount = count;
@@ -814,7 +866,16 @@ function settings() {
     return box;
 }
 
-const save = () => saveSettingsDebounced();
+const save = () => {
+    try {
+        const box = typeof extension_settings === 'object' && extension_settings ? extension_settings[ID] : null;
+        if (isPlainObject(box) && box.chatSliceKey) {
+            if (!isPlainObject(box.chats)) box.chats = {};
+            box.chats[box.chatSliceKey] = { run: box.run, chapters: box.chapters, story: box.story };
+        }
+    } catch { /* ignore */ }
+    saveSettingsDebounced();
+};
 
 function chatKey({ legacy = false } = {}) {
     try {
@@ -959,12 +1020,22 @@ function ensureChatSlice(s) {
     if (!key) return false;
     if (!isPlainObject(s.chats)) s.chats = {};
     if (s.chatSliceKey === key) {
-        // 全局共享模式下切到另一张卡 / 另一个聊天时：保留全局剧情计划，只对齐当前聊天的楼层游标
+        // 刷新页面反序列化后，顶层对象与 s.chats[key] 会断开引用：若顶层为空而槽位有内容则补回，否则重新把实时顶层对象接回槽位。
+        const slot = s.chats[key];
+        const liveHas = sliceHasContent({ story: s.story, chapters: s.chapters });
+        if (!liveHas && sliceHasContent(slot)) {
+            applySliceToSettings(s, slot);
+        }
+        s.chats[key] = { run: s.run, chapters: s.chapters, story: s.story };
+        // 全局共享模式下切到另一张卡 / 另一个聊天时：保留全部剧情与进度，只对齐当前聊天的楼层游标
         if (s.globalStory && currentChat && s.run?.chatId !== currentChat) {
+            const count = aiMessageCount();
+            s.chapters = reconcileChapterHistory(s.story, s.chapters);
+            rebaseStoryForCurrentChat(s.story, count);
             const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
             rebaseRunForCurrentChat(s.run, {
                 key: currentChat,
-                count: aiMessageCount(),
+                count,
                 main: mainOf(root),
                 interlude: interludeChapterOf(root),
             });
@@ -996,10 +1067,13 @@ function ensureChatSlice(s) {
     }
     applySliceToSettings(s, s.chats[key]);
     if (s.globalStory && currentChat && s.run.chatId !== currentChat) {
+        const count = aiMessageCount();
+        s.chapters = reconcileChapterHistory(s.story, s.chapters);
+        rebaseStoryForCurrentChat(s.story, count);
         const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
         rebaseRunForCurrentChat(s.run, {
             key: currentChat,
-            count: aiMessageCount(),
+            count,
             main: mainOf(root),
             interlude: interludeChapterOf(root),
         });
@@ -1085,7 +1159,8 @@ function storyNs() {
 function saveStory() {
     const s = settings();
     migrateEpicKeys(s.story);
-    if (s.chatSliceKey && nsHasState(s.story)) recordSliceMeta(s, s.chatSliceKey);
+    syncActiveSlice(s);
+    if (s.chatSliceKey && sliceHasContent({ story: s.story, chapters: s.chapters })) recordSliceMeta(s, s.chatSliceKey);
     save();
 }
 
@@ -6939,10 +7014,13 @@ async function evaluateDirector({ live = null, reply } = {}) {
         const key = chatKey();
         if (s.run.chatId !== key) {
             if (s.globalStory) {
+                const countNow = aiMessageCount();
+                s.chapters = reconcileChapterHistory(s.story, s.chapters);
+                rebaseStoryForCurrentChat(s.story, countNow);
                 const rootNow = { [NS]: isPlainObject(s.story) ? s.story : {} };
                 rebaseRunForCurrentChat(s.run, {
                     key,
-                    count: aiMessageCount(),
+                    count: countNow,
                     main: mainOf(rootNow),
                     interlude: interludeChapterOf(rootNow),
                 });
@@ -7573,8 +7651,28 @@ function markGenerated(rt, count) {
  *
  * 触发条件只有「回复数变少」；退回目标由纯函数 `beatRollbackTarget` 判定（见它的注释）。
  */
-function syncBeatBackOnRollback(count, snapshot = mvuData()?.stat_data?.[NS]) {
+function syncBeatBackOnRollback(count, snapshot = mvuData()?.stat_data?.[NS], { explicitDelete = false } = {}) {
     const rt = settings().run;
+    const currentChat = chatKey();
+    if (rt.rebasedForChat && rt.rebasedForChat === currentChat) {
+        if (explicitDelete || count > Math.round(toNumber(rt.lastCount, 0))) {
+            // 新卡上发生真实删楼或已产生新回复后，解除跨卡落地保护，恢复正常回退检测
+            rt.rebasedForChat = '';
+        } else if (count < Math.round(toNumber(rt.lastCount, 0))) {
+            // 跨卡切换 / 导入后，宿主聊天数组刚落稳（楼层数变小）：只对齐楼层游标，绝不把已带过来的当前拍退回 1
+            rt.lastCount = count;
+            rt.armedAt = count;
+            rt.lastLandedTurn = count;
+            rt.focusBeatSince = count;
+            rt.chapterOpenedAt = count;
+            rt.threadAt = count;
+            rt.interludeAt = count;
+            rt.epicAt = count;
+            rebaseStoryForCurrentChat(storyNs(), count);
+            save();
+            return false;
+        }
+    }
     const target = beatRollbackTarget({
         count,
         lastCount: rt.lastCount,
@@ -7772,7 +7870,7 @@ function bindDirectorSignals() {
             try {
                 if (chat.length) snapshot = mvu()?.getMvuData?.({ type: 'message', message_id: 'latest' })?.stat_data?.[NS];
             } catch { /* 楼层没有变量时只修轮数 */ }
-            if (syncBeatBackOnRollback(count, snapshot ?? null)) syncMainInjection();
+            if (syncBeatBackOnRollback(count, snapshot ?? null, { explicitDelete: true })) syncMainInjection();
         });
     } catch { /* ignore */ }
     const updates = new WeakMap();
@@ -7830,13 +7928,22 @@ function bindDirectorSignals() {
             });
         } catch { /* ignore */ }
     }
-    for (const name of ['mag_variable_initiailized', 'mag_variable_initialized']) {
-        try {
-            eventSource?.on?.(name, () => {
-                if (settings().enabled) void ensureNamespace();
-                scheduleEvaluate(AFTER_MVU_DELAY, captureDirectorReply());
+    const onInitialized = () => {
+        if (settings().onlyCoop) return;
+        if (settings().enabled) {
+            void ensureNamespace().then(() => {
+                syncMainInjection();
+                if (panel && !panel.hidden) render();
             });
-        } catch { /* ignore */ }
+        }
+        scheduleEvaluate(AFTER_MVU_DELAY, captureDirectorReply());
+    };
+    for (const name of ['mag_variable_initiailized', 'mag_variable_initialized']) {
+        try { eventSource?.on?.(name, onInitialized); } catch { /* ignore */ }
+        for (const fn of [helper?.eventOn, helper?._bind?._eventOn]) {
+            if (typeof fn !== 'function') continue;
+            try { fn.call(helper, name, onInitialized); } catch { /* ignore */ }
+        }
     }
 }
 
@@ -8379,8 +8486,8 @@ function renderSetTab() {
                 <span class="sd-card-title">全局共享与跨卡迁移</span>
                 <span class="sd-chip ${s.globalStory ? 'is-ok' : ''}">${s.globalStory ? '全局共享中' : '按聊天独立'}</span>
             </div>
-            <label class="sd-switch"><input name="global-story" type="checkbox"> <b>全局共享剧情状态</b>（跨角色卡 / 跨聊天共用同一份篇章、主线、细分、支线与章节史）</label>
-            <p class="sd-note">适合同一部剧情在<b>角色卡更新 / 换新卡</b>后无缝续玩：开启后切到新卡自动接续同一份故事导演内容，并自动对齐新聊天的楼层游标（不触发误回退）。关闭后恢复按聊天独立隔离，各聊天原有记录不会被删除。</p>
+            <label class="sd-switch"><input name="global-story" type="checkbox"> <b>全局共享剧情状态</b>（跨角色卡 / 跨聊天共用同一份篇章、主线、细分、间章、支线、插曲、章节史与全部进度；不含 Coop）</label>
+            <p class="sd-note">适合同一部剧情在<b>角色卡更新 / 换新卡</b>后无缝续玩：开启后切到新卡自动接续完整故事导演内容与进度（含当前拍、细分段号、间章画面、支线/插曲状态与钉住要求），并自动对齐新聊天的楼层游标（不触发误回退）。关闭后恢复按聊天独立隔离，各聊天原有记录不会被删除。</p>
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-btn-primary sd-import-slice" title="从旧角色卡或已有聊天里一键复制整套故事导演状态到当前聊天（保留篇章、章表、主线拍与细分、支线、插曲、章节史与钉住要求）">从旧卡 / 其他聊天导入</button>
                 <button type="button" class="sd-btn sd-export-json" title="把当前故事导演完整主状态导出为 JSON（可复制或下载备份，支持跨浏览器迁移）">导出状态 JSON</button>
@@ -9928,10 +10035,52 @@ function storyLogMarkdown() {
     });
 }
 
+function sliceSummaryParts(slice) {
+    if (!isPlainObject(slice)) return [];
+    const story = isPlainObject(slice.story) ? slice.story : {};
+    const root = { [NS]: story };
+    const epic = epicOf(root);
+    const main = mainOf(root);
+    const beats = beatsOf(main);
+    const beatNow = currentBeat(main);
+    const subdiv = subdivActive(main);
+    const il = interludeChapterOf(root);
+    const ilBeats = interludeBeatsOf(il);
+    const chapters = epicChapters(epic);
+    const written = epicChapter(epic);
+    const epicTitle = String(unwrap(epic[EP.title]) ?? '').trim();
+    const mainTitle = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
+    const ilTitle = String(unwrap(il[IL.title]) ?? '').trim();
+    const threads = listOf(root, '支线').length;
+    const interludes = listOf(root, '插曲').length;
+    const chKeys = new Set([
+        ...Object.keys(isPlainObject(slice.chapters) ? slice.chapters : {}).filter((k) => /^\d+$/.test(k)),
+        ...Object.keys(isPlainObject(story.章节史) ? story.章节史 : {}).filter((k) => /^\d+$/.test(k)),
+    ]);
+    const parts = [];
+    parts.push(epicTitle ? `篇章《${epicTitle}》${chapters.length ? `（已写 ${written}/${chapters.length} 章）` : ''}` : '无篇章');
+    if (interludeActive(root)) {
+        const ilNow = Math.min(interludeBeat(il), Math.max(1, ilBeats.length));
+        parts.push(`间章「${ilTitle || '日常'}」${ilBeats.length ? ` · 第 ${ilNow}/${ilBeats.length} 画面` : ''}`);
+    } else if (mainTitle || beats.length) {
+        const beatText = beats.length ? ` · 第 ${Math.min(beatNow, beats.length)}/${beats.length} 拍` : '';
+        const subdivText = subdiv ? `（细分 ${Math.min(subdiv.current, subdiv.items.length)}/${subdiv.items.length} 段）` : '';
+        parts.push(`主线「${mainTitle || '未命名'}」${beatText}${subdivText}`);
+    } else {
+        parts.push('主线未开篇');
+    }
+    if (threads) parts.push(`支线 ${threads} 条`);
+    if (interludes) parts.push(`插曲 ${interludes} 条`);
+    if (chKeys.size) parts.push(`章节史 ${chKeys.size} 章`);
+    return parts;
+}
+
 /** 构造可迁移 / 可备份的故事导演主状态快照（不含绑死旧聊天的楼层计时游标）。 */
 function buildStorySnapshot(slice = null, { label = '' } = {}) {
     const s = settings();
     const src = isPlainObject(slice) ? slice : { story: s.story, chapters: s.chapters, run: s.run };
+    const storyCopy = isPlainObject(src.story) ? JSON.parse(JSON.stringify(src.story)) : {};
+    const chaptersCopy = reconcileChapterHistory(storyCopy, src.chapters);
     const portableRun = {};
     if (isPlainObject(src.run)) {
         for (const key of PORTABLE_RUN_KEYS) {
@@ -9944,8 +10093,8 @@ function buildStorySnapshot(slice = null, { label = '' } = {}) {
         version: VERSION,
         exportedAt: new Date().toISOString(),
         label: label || (s.globalStory ? '全局共享槽位' : (chatLabel() || chatKey() || '')),
-        story: isPlainObject(src.story) ? src.story : {},
-        chapters: isPlainObject(src.chapters) ? src.chapters : {},
+        story: storyCopy,
+        chapters: chaptersCopy,
         run: portableRun,
     }));
 }
@@ -9997,16 +10146,18 @@ async function applyImportedSlice(raw, { sourceLabel = '', quiet = false } = {})
     }
     const nextStory = payload.story;
     migrateEpicKeys(nextStory);
+    const nextChapters = reconcileChapterHistory(nextStory, payload.chapters);
+    const countNow = aiMessageCount();
+    rebaseStoryForCurrentChat(nextStory, countNow);
     const root = { [NS]: nextStory };
     const main = mainOf(root);
     const interlude = interludeChapterOf(root);
     rebaseRunForCurrentChat(nextRun, {
         key: chatKey(),
-        count: aiMessageCount(),
+        count: countNow,
         main,
         interlude,
     });
-    const nextChapters = isPlainObject(payload.chapters) ? payload.chapters : {};
     s.story = nextStory;
     s.chapters = nextChapters;
     s.run = nextRun;
@@ -10068,6 +10219,8 @@ function listSavedStorySlices() {
             chapterTitle: String(unwrap(main[MAIN_TITLE]) ?? '').trim(),
             beatProgress: beats.length ? `第 ${Math.min(beatNow, beats.length)}/${beats.length} 拍` : '',
             threadCount: listOf(root, '支线').length,
+            interludeCount: listOf(root, '插曲').length,
+            summaryText: sliceSummaryParts(slice).join(' ｜ '),
             updatedAt: String(meta.updatedAt || ''),
         });
     }
@@ -10104,10 +10257,14 @@ async function setGlobalStoryMode(want, { choice = null, quiet = false } = {}) {
         if (!action) {
             if (!hasGlobal && hasLocal) {
                 action = 'copy-local';
-            } else if (hasGlobal && hasLocal && stableJson(localSlice.story) !== stableJson(globalSlice.story)) {
+            } else if (hasGlobal && hasLocal && stableJson({ story: localSlice.story, chapters: localSlice.chapters }) !== stableJson({ story: globalSlice.story, chapters: globalSlice.chapters })) {
+                const localSummary = sliceSummaryParts(localSlice).join(' ｜ ');
+                const globalSummary = sliceSummaryParts(globalSlice).join(' ｜ ');
                 action = await storyDialog({
                     title: '开启全局共享模式',
-                    body: '<p class="sd-dialog-note">全局共享槽位与当前聊天里<b>各自都有剧情计划</b>，请选择要保留哪一份作为全局共享内容（另一份仍留在原聊天切片里，不会丢失）：</p>',
+                    body: `<p class="sd-dialog-note">全局共享槽位与当前聊天里<b>各自都有剧情计划</b>，请选择要保留哪一份作为全局共享内容（另一份仍留在原聊天切片里，不会丢失）：</p>
+                        <p class="sd-dialog-note"><b>当前聊天：</b>${esc(localSummary)}</p>
+                        <p class="sd-dialog-note"><b>已有全局：</b>${esc(globalSummary)}</p>`,
                     actions: [
                         { label: '取消', result: null },
                         { label: '沿用已有的全局内容', result: 'keep-global' },
@@ -10128,10 +10285,13 @@ async function setGlobalStoryMode(want, { choice = null, quiet = false } = {}) {
         }
         s.globalStory = true;
         applySliceToSettings(s, s.chats[GLOBAL_SLICE_KEY]);
+        const countNow = aiMessageCount();
+        s.chapters = reconcileChapterHistory(s.story, s.chapters);
+        rebaseStoryForCurrentChat(s.story, countNow);
         const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
         rebaseRunForCurrentChat(s.run, {
             key: currentChat,
-            count: aiMessageCount(),
+            count: countNow,
             main: mainOf(root),
             interlude: interludeChapterOf(root),
         });
@@ -10142,9 +10302,10 @@ async function setGlobalStoryMode(want, { choice = null, quiet = false } = {}) {
         syncMainInjection();
         if (!panel?.hidden) render();
         if (!quiet) {
+            const loadedSummary = sliceSummaryParts({ story: s.story, chapters: s.chapters }).join(' ｜ ');
             toast(action === 'copy-local'
-                ? '已开启全局共享，并将当前聊天的故事导演数据设为全局内容 —— 切换到更新后的角色卡也会直接沿用。'
-                : '已开启全局共享，当前正在使用全局共享的故事导演数据。', 'success');
+                ? `已开启全局共享，并将当前聊天全部进度设为全局内容（${loadedSummary}）。`
+                : `已开启全局共享，当前已载入全局内容（${loadedSummary}）。`, 'success');
         }
         return true;
     }
@@ -10177,10 +10338,13 @@ async function setGlobalStoryMode(want, { choice = null, quiet = false } = {}) {
             armNow(s.chats[currentChat].run);
         }
         applySliceToSettings(s, s.chats[currentChat]);
+        const countNow = aiMessageCount();
+        s.chapters = reconcileChapterHistory(s.story, s.chapters);
+        rebaseStoryForCurrentChat(s.story, countNow);
         const root = { [NS]: isPlainObject(s.story) ? s.story : {} };
         rebaseRunForCurrentChat(s.run, {
             key: currentChat,
-            count: aiMessageCount(),
+            count: countNow,
             main: mainOf(root),
             interlude: interludeChapterOf(root),
         });
@@ -10213,7 +10377,7 @@ async function openSliceImportDialog() {
         }
         const rows = nowItems.map((item) => {
             const when = item.updatedAt ? item.updatedAt.replace('T', ' ').slice(0, 16) : '时间未知';
-            const metaParts = [
+            const metaParts = item.summaryText || [
                 item.epicTitle ? `篇章《${item.epicTitle}》${item.epicProgress ? `（${item.epicProgress}）` : ''}` : '无篇章',
                 item.chapterTitle ? `主线「${item.chapterTitle}」${item.beatProgress ? ` · ${item.beatProgress}` : ''}` : '主线未开篇',
                 item.threadCount ? `支线 ${item.threadCount} 条` : '',
@@ -11111,6 +11275,13 @@ function init() {
             syncMainInjection();
             void ensureNamespace();
             injectWandEntry();          // 换聊天时菜单可能被 ST 重建过：顺手补一颗（幂等）
+            window.setTimeout(() => {
+                if (!settings().onlyCoop && settings().enabled) {
+                    void pushTokens();
+                    syncMainInjection();
+                    if (!panel.hidden) render();
+                }
+            }, 800);
             window.setTimeout(() => { void evaluateDirector(); }, AFTER_MVU_DELAY);
             window.setTimeout(() => { if (!settings().onlyCoop) cleanupStatusEchoInChat({ notify: true }); }, 2500);
             if (!panel.hidden) render();

@@ -303,3 +303,119 @@ test('isolated mode supports cross-card slice listing, one-click import, and JSO
     assert.equal(f.run('settings().chapters["1"].标题'), '第一章 起风');
     assert.equal(f.run('settings().run.epicHistory.length'), 1);
 });
+
+test('reloaded settings keep live story/chapters/run synced to active slice (no stale epic-only snapshot)', async () => {
+    const f = fixture();
+    // 1) 旧卡早期只有篇章，存盘后“刷新浏览器”（JSON 反序列化使顶层与 s.chats[key] 断开引用）
+    f.run(`
+        settings().story.史诗 = { ...emptyEpic(), 标题: '长夜微明', 章内容: ['第一章', '第二章'], 更新到第几章: 0 };
+        persistChatSlice();
+        const raw = JSON.parse(JSON.stringify(extension_settings[ID]));
+        extension_settings[ID] = raw;
+    `);
+    // 2) 刷新后在旧卡继续推进：写主线、细拍、进度、支线、插曲、间章与章节史（不关面板，不手动调 persistChatSlice）
+    await f.run(`(async () => {
+        await patchMain({
+            ...emptyMain(),
+            标题: '第一章 雨夜重逢',
+            拍: ['雨巷偶遇', '客栈避雨', '旧事重提'],
+            当前拍: 2,
+            细分表: { 2: { 标题: '客栈夜谈', 分析: '拉近距离', 格: ['卸伞烤火', '试探旧账'], 当前: 2 } },
+        });
+        await patchEntry('支线', 't1', { 标题: '寻玉佩', 状态: '进行中', 目标: '找回残玉', 落点: '当铺线索', 开始: '12', 已落: false });
+        await patchEntry('插曲', 'i1', { 标题: '煮茶闲话', 状态: '待演', 内容: '檐下听雨', 接在: '第 2 拍后', 已落: false });
+        settings().story.间章 = { ...emptyInterlude(), 标题: '晨雾茶肆', 进行中: false, 拍: ['买早点'], 当前画面: 1 };
+        settings().chapters = { 1: { 标题: '序章 别离', 章目标: '启程' } };
+        save();
+    })()`);
+
+    // 3) 此时 s.chats[chatSliceKey] 必须已经同步包含全部最新状态，而非停在旧的“仅篇章”副本
+    const activeKey = f.run('settings().chatSliceKey');
+    const savedSlice = f.run(`store().chats[${JSON.stringify(activeKey)}]`);
+    assert.equal(savedSlice.story.史诗.标题, '长夜微明');
+    assert.equal(savedSlice.story.主线.标题, '第一章 雨夜重逢');
+    assert.equal(savedSlice.story.主线.当前拍, 2);
+    assert.equal(savedSlice.story.主线.细分表[2].当前, 2);
+    assert.equal(savedSlice.story.支线.t1.标题, '寻玉佩');
+    assert.equal(savedSlice.story.插曲.i1.标题, '煮茶闲话');
+    assert.equal(savedSlice.chapters['1'].标题, '序章 别离');
+});
+
+test('globalStory card switch preserves full progress (beats, subdiv, interlude, threads, interludes, chapters) across chat-load race', async () => {
+    const f = fixture({ extraModel: true });
+    f.seed();
+    // 补充完整状态：主线第 2 拍且细分在第 2 段、活跃支线、待演插曲、章节史（仅在 story.章节史 中）
+    f.run(`
+        settings().story.主线.当前拍 = 2;
+        settings().story.主线.细分表[2].当前 = 2;
+        settings().story.支线 = {
+            $meta: { extensible: true },
+            t_active: { 标题: '药铺暗账', 状态: '进行中', 目标: '查账本', 落点: '抓到内鬼', 开始: '2', 已落: false },
+            t_done: { 标题: '已完支线', 状态: '已完成', 目标: '旧事', 落点: '收官', 开始: '1', 已落: true },
+        };
+        settings().story.插曲 = {
+            $meta: { extensible: true },
+            i_wait: { 标题: '廊下偶遇', 状态: '待演', 内容: '小段闲聊', 接在: '第 2 拍后', 已落: false },
+        };
+        settings().story.章节史 = { $meta: { extensible: true }, 1: { 标题: '第一章 起风', 章目标: '立稳脚跟' } };
+        settings().chapters = {};
+        save();
+    `);
+    for (let i = 0; i < 12; i++) f.host.chat.push(aiReply(`旧卡楼 ${i + 1}`));
+    await f.run('setGlobalStoryMode(true, { quiet: true })');
+
+    // 模拟酒馆切卡竞态：chatId 先切到新卡，但 ctx.chat 一瞬间还留着旧卡的 12 楼；随后才换成新卡的 1 楼与新 MVU（当前拍 = 1）
+    f.host.characterId = 1;
+    f.host.name = 'chat-new-card-race';
+    f.run('settings()'); // 在旧 12 楼上完成了初次 rebase（lastCount = 12, rebasedForChat = 新卡）
+    f.host.chat.splice(0, f.host.chat.length, aiReply('新卡开场第一楼'));
+    f.currentData().stat_data[model.NS] = { 主线: { 当前拍: 1, 本拍已落: false } };
+
+    // 新卡落地心跳：不得把已带过来的当前拍 2 误退回 1
+    await f.run('ensureNamespace()');
+    await f.run('evaluateDirector()');
+
+    assert.equal(f.run('epicOf(rootOf())[EP.title]'), '青云暗涌');
+    assert.equal(f.run('mainState()[MAIN_TITLE]'), '第二章 暗流');
+    assert.equal(f.run('currentBeat(mainState())'), 2, 'chat-load race must not roll transferred beat back to 1');
+    assert.equal(f.run('subdivActive(mainState()).current'), 2, 'subdiv segment progress must be preserved');
+    assert.equal(f.run('settings().story.支线.t_active.状态'), '进行中', 'active thread must survive card switch');
+    assert.equal(f.run('settings().story.支线.t_active.开始'), '1', 'active thread floor cursor rebased to new card count');
+    assert.equal(f.run('settings().story.支线.t_done.开始'), '1', 'completed thread untouched');
+    assert.equal(f.run('settings().story.插曲.i_wait.状态'), '待演', 'interlude preserved');
+    assert.equal(f.run('settings().chapters["1"].标题'), '第一章 起风', 'chapter history reconciled bidirectionally');
+    assert.equal(f.currentData().stat_data[model.NS].主线.当前拍, 2, 'transferred beat synced into new card MVU');
+});
+
+test('switching from short card to long card rebases active thread cursor so sweepThreads does not auto-stall it', async () => {
+    const f = fixture();
+    f.seed();
+    f.host.chat.push(aiReply('旧卡第 1 楼'), aiReply('旧卡第 2 楼'));
+    f.run(`
+        settings().story.支线 = {
+            $meta: { extensible: true },
+            t_short: { 标题: '密信线索', 状态: '进行中', 目标: '截获密信', 落点: '拿到火漆印', 开始: '2', 已落: false },
+        };
+        save();
+    `);
+    await f.run('setGlobalStoryMode(true, { quiet: true })');
+
+    // 切到一个已经有 40 楼的新卡（40 - 2 = 38 >= budget 24，如果不重基会被 sweepThreads 秒杀收尾）
+    f.host.characterId = 1;
+    f.host.name = 'chat-long-target';
+    f.host.chat.splice(0, f.host.chat.length);
+    for (let i = 0; i < 40; i++) f.host.chat.push(aiReply(`新卡既有楼 ${i + 1}`));
+    f.currentData().stat_data[model.NS] = { 主线: { 当前拍: 1, 本拍已落: false } };
+
+    await f.run('evaluateDirector()');
+    assert.equal(f.run('settings().story.支线.t_short.开始'), '40');
+    assert.equal(f.run('settings().story.支线.t_short.状态'), '进行中');
+});
+
+test('nsHasState detects threads, interludes, interlude chapter, and subdivs even without epic/main', () => {
+    assert.equal(model.nsHasState({}), false);
+    assert.equal(model.nsHasState({ 史诗: model.emptyEpic(), 主线: model.emptyMain(), 间章: model.emptyInterlude(), 支线: { $meta: { extensible: true } }, 插曲: { $meta: { extensible: true } }, 章节史: { $meta: { extensible: true } } }), false);
+    assert.equal(model.nsHasState({ 支线: { t1: { 标题: '独行支线' } } }), true);
+    assert.equal(model.nsHasState({ 插曲: { i1: { 标题: '小插曲' } } }), true);
+    assert.equal(model.nsHasState({ 间章: { ...model.emptyInterlude(), 进行中: true, 标题: '雨夜日常' } }), true);
+});

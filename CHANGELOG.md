@@ -1,5 +1,21 @@
 # 更新记录
 
+## 0.74.1（自用分支）
+
+- 修复**跨卡共享与跨卡迁移偶发「只带走篇章、其余进度与主线/细拍/支线/插曲丢失」**的根因，确保除 Coop 外全部剧情状态与进度完整跟随：
+  - **彻底消除刷新后顶层与切片槽位断链（`index.js` `save()` / `saveStory()` / `syncActiveSlice()` / `ensureChatSlice()`）**：
+    - 之前页面刷新反序列化（`JSON.parse`）后，顶层 `s.story / s.chapters / s.run` 与 `s.chats[s.chatSliceKey]` 会断开对象引用，而 `saveStory()`、`rememberChapter()`、`rememberInterlude()`、`importStoryFromMvu()` 等写操作只改顶层不回写 `s.chats[key]`，导致 `s.chats[key]` 停留在早期「仅篇章」快照；
+    - 现改为 `ensureChatSlice()` 在同槽位加载时自动恢复/重绑对象引用，且每次 `save()` 与 `saveStory()` 都实时把顶层 `{ run, chapters, story }` 同步回 `s.chats[s.chatSliceKey]`，彻底杜绝切片滞后。
+  - **跨卡全状态与进度完整保护（`index.js` `rebaseRunForCurrentChat()` / `rebaseStoryForCurrentChat()` / `reconcileChapterHistory()` / `syncBeatBackOnRollback()`）**：
+    - `rebaseRunForCurrentChat()` 新增 `rebasedForChat` 落地保护：切到新卡或跨卡导入后，即使宿主 `CHAT_CHANGED` 瞬间聊天数组尚未切换完毕导致楼层数随后变小，`syncBeatBackOnRollback()` 也只对齐新卡楼层游标，**绝不把已带过来的 `当前拍` 误退回第 1 拍**（新卡收到新回复或真实删楼后自动解除保护）；
+    - 新增 `rebaseStoryForCurrentChat()`：跨卡切换 / 导入时自动把活跃支线的数字楼层游标（`开始`）对齐到新卡当前楼层，避免从短聊天切到长聊天时被 `sweepThreads()` 误判超期秒杀收尾；
+    - 新增 `reconcileChapterHistory()`：在切卡、开关全局共享、跨卡导入与 JSON 快照导出/导入时双向合并 `s.chapters` 与 `story.章节史`，防止任一侧章节史遗漏。
+  - **新卡 MVU 进度同步补全（`index.js` `bindDirectorSignals()` / `CHAT_CHANGED`）**：
+    - `mag_variable_initialized` / `mag_variable_initiailized` 同步接入 `TavernHelper.eventOn`，并在 `CHAT_CHANGED` 后追加 800ms `pushTokens()` + `syncMainInjection()` 兜底重试，确保新卡 `[InitVar]` 初始化后立即写入带过来的当前拍、间章画面号、支线/插曲状态。
+  - **空切片识别与跨卡摘要补全（`model.js` `nsHasState()`、`index.js` `sliceSummaryParts()` / `listSavedStorySlices()` / `setGlobalStoryMode()`）**：
+    - `nsHasState()` 补齐对 `支线`、`插曲`、`间章`、`细分表` 的非空识别；跨卡导入列表与全局共享冲突确认弹窗现完整展示「篇章进度 + 主线拍/细分段进度（或间章画面）+ 支线数 + 插曲数 + 章节史数」。
+  - **版本号与回归测试**：版本号同步升至 `0.74.1`；`tests/global-story-and-extra-landing.test.js` 新增 4 条跨卡全状态/进度/竞态回归测试，全量测试通过。
+
 ## 0.74.0（自用分支）
 
 - 借鉴 `SillyTavern-Auto-Rewrite-Studio` 的「独立审稿 → 审核确认弹窗 → 精准重写」架构，为故事导演全层级新增**独立审稿与精准重写系统**：

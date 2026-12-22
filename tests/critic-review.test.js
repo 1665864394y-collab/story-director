@@ -251,7 +251,7 @@ test('index.js 与 style.css：独立审稿开关、全 6 类弹窗与全页签�
     // Version sync check
     const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
     const wb = JSON.parse(fs.readFileSync(new URL('../worldbook/story-director.json', import.meta.url), 'utf8'));
-    assert.equal(manifest.version, '0.74.0');
-    assert.equal(wb.srVersion, '0.74.0');
-    assert.ok(INDEX_SOURCE.includes("const VERSION = '0.74.0';"));
+    assert.ok(/^\d+\.\d+\.\d+$/.test(manifest.version));
+    assert.equal(wb.srVersion, manifest.version);
+    assert.ok(INDEX_SOURCE.includes(`const VERSION = '${manifest.version}';`));
 });
