@@ -217,16 +217,35 @@ test('critic：审稿结论解析、已存方案序列化与二阶段交接单',
         task: 'subdiv',
         draftText: subdivText,
         critiqueText: '修正着墨 OOC',
+        userNote: '保留拌嘴语气，不要太早软化',
     });
     assert.match(handoff, /【必须保留的亮点】/);
+    assert.match(handoff, /【用户即时意见/);
+    assert.match(handoff, /保留拌嘴语气，不要太早软化/);
     assert.match(handoff, /<StorySubBeats>\.\.\.<\/StorySubBeats>/);
     assert.match(handoff, /严禁将段尾写死入眠\/散场/);
+
+    const directOnlyHandoff = critic.buildDirectorRewriteHandoff({
+        task: 'chapter',
+        draftText: chapterText,
+        critiqueText: '',
+        userNote: '直接把第 2 拍改成茶馆试探',
+    });
+    assert.doesNotMatch(directOnlyHandoff, /独立主审编辑修改意见单/);
+    assert.match(directOnlyHandoff, /直接把第 2 拍改成茶馆试探/);
 });
 
-test('index.js 与 style.css：独立审稿开关、全 6 类弹窗与全页签按钮完整接线', () => {
+test('index.js 与 style.css：独立审稿开关、全 6 类弹窗、即时意见/重审与全页签按钮完整接线', () => {
     // 1 definition + 6 dialogs (epic / chapter / interlude / subdiv / side&thread / remainingReplan)
     assert.equal((INDEX_SOURCE.match(/renderReviewOptionControl\(/g) || []).length, 7);
     assert.equal((INDEX_SOURCE.match(/readReviewFlagFromFields\(/g) || []).length, 7);
+
+    // Pre-review user note dialog + confirm dialog instant note & re-review
+    assert.ok(INDEX_SOURCE.includes('async function openPreReviewDialog('));
+    assert.ok(INDEX_SOURCE.includes('data-field="userCritique"'));
+    assert.ok(INDEX_SOURCE.includes('data-field="userNote"'));
+    assert.ok(INDEX_SOURCE.includes("action: 'reReview'"));
+    assert.ok(INDEX_SOURCE.includes("action: 'directRewrite'"));
 
     // Saved-plan "审稿并重写" buttons across all tabs
     for (const cls of [
@@ -240,6 +259,7 @@ test('index.js 与 style.css：独立审稿开关、全 6 类弹窗与全页签�
         'sd-critic-cfg',
         'sd-critic-test',
         'sd-critic-fetch-models',
+        'sd-manual-epic',
     ]) {
         assert.ok(INDEX_SOURCE.includes(cls), `missing selector/class: ${cls}`);
     }

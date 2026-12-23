@@ -352,4 +352,71 @@ test('extend dialog syncMain checkbox is opt-in (unchecked by default) and respe
     assert.ok(fnSource.includes('data-field="syncMain"'));
     assert.ok(!fnSource.includes('data-field="syncMain" checked'), '扩充加章不应默认勾选自动重写当前主线节拍');
     assert.ok(fnSource.includes('preserveCurrent: true'), '微调模式下同步主线尾部时必须传入 preserveCurrent 保护正在演的一拍');
+    assert.ok(fnSource.includes('data-field="total"'), '篇章弹窗应提供自定义章数输入框');
+    assert.ok(fnSource.includes('-1 章'), '调整章数弹窗应提供减章快捷预设');
+});
+
+test('establishing or evolving an epic respects custom targetChapters and existing total instead of global default', async () => {
+    const f = fixture();
+    f.run('settings().chaptersPerEpic=4;');
+
+    // 1) 新建篇章支持单次自定义章数（如 6 章），不改动全局默认
+    let capturedEstablish = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        capturedEstablish = messages;
+        return block(['一', '二', '三', '四', '五', '六']);
+    };
+    assert.equal(await f.run("generateEpic({quiet:true,force:true,mode:'establish',entry:0,targetChapters:6})"), true);
+    assert.equal(f.run('epicChapters(epicOf(rootOf())).length'), 6);
+    assert.equal(f.run('settings().chaptersPerEpic'), 4);
+    assert.ok(capturedEstablish[0].content.includes('共 6 章'));
+    assert.ok(capturedEstablish[0].content.includes('"chaptersPerEpic":6'));
+
+    // 2) 已有 6 章篇章，未传 targetChapters 做校准时，应保持 6 章而非回退成全局默认 4 章
+    f.run("settings().story.史诗['更新到第几章']=2;");
+    let capturedEvolveKeep = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        capturedEvolveKeep = messages;
+        return block(['一', '二', '三改', '四改', '五改', '六改']);
+    };
+    assert.equal(await f.run("generateEpic({quiet:true,force:true,mode:'evolve',entry:2})"), true);
+    assert.ok(capturedEvolveKeep[0].content.includes('共 6 章'));
+    assert.ok(capturedEvolveKeep[0].content.includes('"chaptersPerEpic":6'));
+
+    // 3) 校准时手动指定减章（6 -> 3 章），前 2 章锁定不动，第 3 章收官
+    let capturedEvolveShrink = null;
+    f.c.window.StoryOracleAPI.run = async (messages) => {
+        capturedEvolveShrink = messages;
+        return block(['被改一', '被改二', '三·精简收官']);
+    };
+    assert.equal(await f.run("generateEpic({quiet:true,force:true,mode:'evolve',entry:2,targetChapters:3})"), true);
+    assert.deepEqual(f.run('epicChapters(epicOf(rootOf()))'), ['一', '二', '三·精简收官']);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2);
+    assert.ok(capturedEvolveShrink[0].content.includes('共 3 章'));
+    assert.ok(capturedEvolveShrink[0].content.includes('"chaptersPerEpic":3'));
+});
+
+test('saveEpicFromForm clamps written progress when user manually deletes chapters', async () => {
+    const f = fixture();
+    seedEpic(f.run, {written: 4});
+    f.run(`
+        const vals = {
+            'epic-title': '篇章A',
+            'epic-line': '手改后的概述',
+            'epic-chapters': '1. 精简一\\n2. 精简二',
+            'epic-climax': '第 2 章',
+            'epic-hooks': '伏笔甲',
+            'epic-ledger': '既成事实',
+        };
+        panel = {
+            hidden: true,
+            querySelectorAll: () => [],
+            querySelector: (sel) => sel === '.sd-epic-tab'
+                ? { querySelector: (s) => { const m = s.match(/name="([^"]+)"/); return m ? { value: vals[m[1]] || '' } : null; } }
+                : null,
+        };
+    `);
+    await f.run('saveEpicFromForm()');
+    assert.deepEqual(f.run('epicChapters(epicOf(rootOf()))'), ['精简一', '精简二']);
+    assert.equal(f.run("settings().story.史诗['更新到第几章']"), 2, '手删章节后已写章数不能超过总章数');
 });

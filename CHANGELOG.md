@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.74.2（自用分支）
+
+- 补齐**审稿与重审流程的「即时意见」与「带意见重审」能力**，并完善**篇章自定章数、减章与手写自定篇章入口**：
+  - **审前即时意见 + 一键直写（`index.js` `openPreReviewDialog()` / `reviewSavedPlan()` / `dispatchSavedPlanRewrite()`）**：
+    - 点击任意页签的 `🔍 审稿并重写` 时，先弹出轻量即时意见窗（可折叠查看当前方案原文），支持先输入「即时意见 / 重点指示」再点 `🔍 开始审稿（带以上意见）`（留空则按默认标准全盘体检），或填完意见直接点 `⚡ 不审稿直接按意见重写` 一步到位。
+  - **审后确认窗补充即时意见 & `🔄 带意见重审`（`index.js` `openCriticConfirmDialog()` / `maybeReviewAndRewriteDraft()` / `reviewSavedPlan()` / `mergeCriticNotes()`、`critic.js` `buildDirectorRewriteHandoff()`）**：
+    - 事前与事后审稿确认弹窗均新增「你的即时意见 / 补充修改要求」栏与 `🔄 带意见重审` 按钮：对当前修改单不满意时，可填补充意见让审稿模型重审刷新一版；若直接点击重写，即时意见会作为最高优先级区块一并交给执笔模型。
+  - **篇章全模式支持自定章数（可加可减）+ 修复校准/检查回退全局默认章数（`index.js` `openEpicDialog()` / `generateEpic()` / `buildEpicSystemPrompt()` / `configuredSystemPrompt()`）**：
+    - 「重新定篇章（换一部）」「按现在的情况重新校准」「重排后续 / 调整章数」（原「重排后续 / 扩充加章」）三个弹窗全部提供 `共几章（1~24）` 输入框与快捷预设（含 `-1 章` 减章预设，仅当次生效不改全局默认）；
+    - 修复 `evolve` / `audit` 模式下 `buildEpicSystemPrompt()` 与 `configuredSystemPrompt()` 误用全局默认章数覆盖当前篇章实际章数的问题。
+  - **手写自定篇章 & 手改进度夹紧（`index.js` `openManualEpicDialog()` / `renderEpicTab()` / `saveEpicFromForm()`）**：
+    - 未定篇章时新增 `✏️ 手写自定篇章` 入口，支持不调模型直接手写标题、概述、任意章数章表（实时计数）及已写进度并保存启用；已有篇章手删章节保存时自动夹紧 `更新到第几章 <= 总章数`。
+  - **版本号与测试**：版本号同步升至 `0.74.2`；扩展 `tests/critic-review.test.js` 与 `tests/epic-progress.test.js` 回归测试，全量测试通过。
+
 ## 0.74.1（自用分支）
 
 - 修复**跨卡共享与跨卡迁移偶发「只带走篇章、其余进度与主线/细拍/支线/插曲丢失」**的根因，确保除 Coop 外全部剧情状态与进度完整跟随：

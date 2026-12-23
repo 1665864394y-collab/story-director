@@ -369,12 +369,15 @@ export function buildDirectorRewriteHandoff({
     task = 'chapter',
     draftText = '',
     critiqueText = '',
+    userNote = '',
     keep = 0,
     keepChapters = 0,
     adjustCurrent = false,
 } = {}) {
     const tag = DIRECTOR_TASK_TAGS[task] || 'StoryChapters';
     const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+    const critiqueBody = String(critiqueText || '').trim();
+    const noteBody = String(userNote || '').trim();
     const guardNotes = [];
     if (task === 'chapter' && keep > 0) {
         guardNotes.push(`前 ${keep} 拍已演且在本阶段保留不动，本次只需输出第 ${keep + 1} 拍起的剩余拍及对应锚点。`);
@@ -387,18 +390,32 @@ export function buildDirectorRewriteHandoff({
     if (task === 'subdiv') {
         guardNotes.push('每段必须保留双层结构「【局面推进】… ｜ 【导演着墨】…」，严禁将段尾写死入眠/散场，并重点按审稿单纠正导演着墨里的人设 OOC 写法。');
     }
-    return [
+    const sections = [
         `=== 【上一版${taskLabel}初稿原文（审稿靶点，请在此基础上保留亮点并彻底改正病灶）】 ===`,
         String(draftText || '').trim(),
-        '',
-        `=== 【独立主审编辑修改意见单（最高优先级重写指令；不要只是换词润色，必须照单实改）】 ===`,
-        String(critiqueText || '').trim(),
+    ];
+    if (critiqueBody) {
+        sections.push(
+            '',
+            '=== 【独立主审编辑修改意见单（最高优先级重写指令；不要只是换词润色，必须照单实改）】 ===',
+            critiqueBody,
+        );
+    }
+    if (noteBody) {
+        sections.push(
+            '',
+            '=== 【用户即时意见（最高优先级指令；若与审稿修改单或旧版冲突，一律以用户意见为准）】 ===',
+            noteBody,
+        );
+    }
+    sections.push(
         '',
         '【重写执行纪律（必须遵守）】',
         '1. **必须先守住【必须保留的亮点】**：不要一刀切改丢初稿里本来写得鲜活、贴人设的细节，也不要为了执行某条意见矫枉过正。',
-        '2. **逐条落实【逐项修改清单】**：凡指出的 OOC、越权替 {{user}} 决策、逻辑/时空断层、套路重复或着墨失真，必须彻底重写到位；标【删】的注水内容直接删去。',
+        '2. **逐条落实【逐项修改清单】与【用户即时意见】**：凡指出的 OOC、越权替 {{user}} 决策、逻辑/时空断层、套路重复或着墨失真，必须彻底重写到位；标【删】的注水内容直接删去。',
         '3. **不受初稿临时废料绑架**：只认此前正式确立的世界书、近期对话与用户要求，初稿临时编造的不合理细节不得自动带入新版。',
         ...(guardNotes.length ? [`4. **结构与锁定边界**：${guardNotes.join(' ')}`] : []),
         `${guardNotes.length ? '5' : '4'}. **纯正格式输出**：在正文中不要复述审稿意见，严格按要求输出完整的 \`<${tag}>...</${tag}>\` 区块。`,
-    ].join('\n');
+    );
+    return sections.join('\n');
 }

@@ -87,7 +87,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.74.1';
+const VERSION = '0.74.2';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -3835,9 +3835,16 @@ function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', c
     const adjustingCurrent = isExtend && adjustCurrent && keep < existingTotal;
     const adjustNo = adjustingCurrent ? keep + 1 : 0;
     const minExtendTotal = Math.max(1, keep + (adjustingCurrent ? 2 : (existingTotal > 0 ? 1 : 0)));
+    const requestedTotal = Math.round(toNumber(targetChapters, 0));
     const perEpic = isExtend
         ? Math.max(minExtendTotal, Math.min(24, Math.round(toNumber(targetChapters, existingTotal + 1))))
-        : chaptersPerEpic();
+        : (mode === 'establish'
+            ? (requestedTotal > 0 ? Math.max(1, Math.min(24, requestedTotal)) : chaptersPerEpic())
+            : (mode === 'evolve'
+                ? (requestedTotal > 0
+                    ? Math.max(Math.max(1, written), Math.min(24, requestedTotal))
+                    : (existingTotal > 0 ? existingTotal : chaptersPerEpic()))
+                : (existingTotal > 0 ? existingTotal : chaptersPerEpic())));
     const remainingCount = Math.max(0, perEpic - keep);
     const history = completedMainTitles(root);
     const last = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
@@ -4053,7 +4060,9 @@ function buildEpicSystemPrompt({ mode = 'establish', diverged = '', tone = '', c
             mode === 'audit'
                 ? '- ★ 要改就**小改**：换成**同一批人、同一处地方能自然发生的等价安排**，**不许引入新的灾变 / 机关 / 更大的事件**。'
                 : '- 如果他走出了一个完全没想到的方向，就**顺着他的方向重新想这部大故事的去处与终局** —— 那可能比原来的更好；',
-            '- ★ **只改还没写的那几章**：已经写过的章要**原样保留**（它们已经演掉了），章表的总章数不要变；',
+            mode === 'evolve' && existingTotal > 0 && perEpic !== existingTotal
+                ? `- ★ **只改还没写的那几章**：已经写过的章要**原样保留**（它们已经演掉了），按本次指定的 **共 ${perEpic} 章** 重新排布后续章表（同步对齐大高潮章号与伏笔章号）；`
+                : `- ★ **只改还没写的那几章**：已经写过的章要**原样保留**（它们已经演掉了），章表的总章数保持为 ${perEpic} 章不要变；`,
             '- 大高潮如果落在已经写过的章上，就把它往前挪到**还没写的某一章**（一部大故事的高潮不能已经过去）。',
         );
     }
@@ -4606,7 +4615,7 @@ function modeSystemPrompt(userText) {
 function configuredSystemPrompt(builtin, options = {}) {
     const s = settings();
     const target = Math.max(BEAT_MIN, Math.min(BEAT_MAX, Math.round(toNumber(s.beatTarget, 4))));
-    const epicTotal = options.epicMode === 'extend' && options.targetChapters
+    const epicTotal = options.targetChapters
         ? Math.max(1, Math.min(24, Math.round(toNumber(options.targetChapters, chaptersPerEpic()))))
         : chaptersPerEpic();
     return configureDesignPrompt(builtin, {}, { beatTarget: target, beatBudget: (options.keep > 0 && options.remaining > 0) ? Math.max(1, Math.min(target, Math.round(options.remaining))) : target,
@@ -5337,12 +5346,46 @@ async function runCriticReviewCall({
     }
 }
 
-/** 弹出审稿确认弹窗（允许直接删改批注后再启动重写，或直接采纳初稿）。 */
+/** 事后「🔍 审稿并重写」前的即时意见输入窗（可留空直接全盘体检，或填意见后再审 / 直接按意见重写）。 */
+async function openPreReviewDialog({
+    task = 'chapter',
+    draftText = '',
+    initialNote = '',
+} = {}) {
+    const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+    const body = document.createElement('div');
+    body.className = 'sd-critic-dialog';
+    body.innerHTML = `
+        <p class="sd-dialog-note">你可以先写下对当前「${esc(taskLabel)}」的<b>即时意见或修改侧重</b>再开始审稿；如果觉得没必要走独立审稿，也可以填完意见后直接点「⚡ 不审稿直接按意见重写」。</p>
+        <details class="sd-fold sd-critic-draft">
+            <summary>查看当前已保存的${esc(taskLabel)}</summary>
+            <div class="sd-fold-body"><pre class="sd-critic-draft-pre">${esc(draftText)}</pre></div>
+        </details>
+        <label class="sd-dialog-field">
+            <span>你的即时意见 / 重点指示<b>（选填；留空 = 让审稿编辑按默认标准全盘体检）</b></span>
+            <textarea data-field="userCritique" rows="4" placeholder="例如：&#10;· 角色这里语气太软了，帮我重点查有没有 OOC / 无依据媚 {{user}}&#10;· 我觉得第 3 拍太拖了，改成私下试探、节奏慢一点&#10;· 保留人物拌嘴细节，只删掉多余的路人冲突">${esc(initialNote)}</textarea>
+        </label>
+        <p class="sd-dialog-hint">当前审稿来源：<b>${esc(describeCriticApiConfig(settings().criticApi))}</b>。点击「🔍 开始审稿」后仍会弹出修改单确认窗，你可以继续补充意见或再重审一遍。</p>
+    `;
+    return await storyDialog({
+        title: `🔍 审稿与即时意见 · ${taskLabel}`,
+        body,
+        wide: true,
+        actions: [
+            { label: '取消', result: null, kind: 'cancel' },
+            { label: '⚡ 不审稿直接按意见重写', result: { action: 'directRewrite' }, emit: true },
+            { label: '🔍 开始审稿（带以上意见）', result: { action: 'review' }, kind: 'ok', emit: true },
+        ],
+    });
+}
+
+/** 弹出审稿确认弹窗（允许直接删改批注、补充即时意见重审或一起交给重写，或直接采纳初稿）。 */
 async function openCriticConfirmDialog({
     task = 'chapter',
     draftText = '',
     critiqueResult = null,
     isPreSave = true,
+    initialUserNote = '',
 } = {}) {
     const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
     const passed = Boolean(critiqueResult?.passed);
@@ -5362,20 +5405,26 @@ async function openCriticConfirmDialog({
         </details>
         <label class="sd-dialog-field">
             <span>审稿修改意见单<b>（可直接删掉不想改的条目或补充要求；点「按修改单重写」时按这里的内容执行）</b></span>
-            <textarea data-field="critique" rows="12">${esc(critiqueResult?.cleanCritique || '')}</textarea>
+            <textarea data-field="critique" rows="10">${esc(critiqueResult?.cleanCritique || '')}</textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>你的即时意见 / 补充修改要求<b>（选填：可点「🔄 带意见重审」重新体检，或直接点重写一并最高优先交给执笔模型）</b></span>
+            <textarea data-field="userNote" rows="3" placeholder="例如：&#10;· 漏了一点：这段不能这么收尾，人物应该保持嘴硬心软&#10;· 第 2 条不用改，把重点放在压住第 3 拍节奏&#10;· 按这条新意见重新帮我审一遍">${esc(initialUserNote)}</textarea>
         </label>
         <p class="sd-dialog-hint">${isPreSave
-            ? '初稿尚未写入存档：你可以<b>直接采纳</b>（不再调模型），或删改上方修改单后<b>按单重写一版再落盘</b>。'
-            : '当前方案尚未改动：确认修改单后将保留【必须保留的亮点】并按单重写覆盖（篇章会自动留历史快照可随时回退）。'}</p>
+            ? '初稿尚未写入存档：你可以<b>直接采纳</b>（不再调模型）、填写即时意见<b>🔄 带意见重审</b>，或<b>按单重写一版再落盘</b>。'
+            : '当前方案尚未改动：你可以填写即时意见<b>🔄 带意见重审</b>，或确认修改单后保留【必须保留的亮点】并按单重写覆盖（篇章会自动留历史快照可随时回退）。'}</p>
     `;
     const actions = isPreSave
         ? [
             { label: '取消（不采用）', result: null, kind: 'cancel' },
             { label: '直接采纳这版初稿', result: { action: 'adopt' }, kind: passed ? 'ok' : undefined },
+            { label: '🔄 带意见重审', result: { action: 'reReview' }, emit: true },
             { label: '按修改单重写并采用', result: { action: 'rewrite' }, kind: passed ? undefined : 'ok', emit: true },
         ]
         : [
             { label: '取消（保持原样）', result: null, kind: 'cancel' },
+            { label: '🔄 带意见重审', result: { action: 'reReview' }, emit: true },
             { label: '按修改单重写', result: { action: 'rewrite' }, kind: 'ok', emit: true },
         ];
     return await storyDialog({
@@ -5386,8 +5435,21 @@ async function openCriticConfirmDialog({
     });
 }
 
+/** 合并前后即时意见 / 补充批注，避免重审与重写期间丢失重点。 */
+function mergeCriticNotes(...parts) {
+    const out = [];
+    const seen = new Set();
+    for (const part of parts) {
+        const clean = String(part || '').trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean);
+    }
+    return out.join('\n\n');
+}
+
 /**
- * 事前审稿流程：生成器产出候选 raw 后（落盘前），先跑独立审稿 → 弹确认框 → 按需带着修改单再调一次重写。
+ * 事前审稿流程：生成器产出候选 raw 后（落盘前），先跑独立审稿 → 弹确认框（支持即时意见重审）→ 按需带着修改单再调一次重写。
  * 调用前应确保已释放当前 generateToken，避免用户阅读批注期间锁死看门狗。
  */
 async function maybeReviewAndRewriteDraft({
@@ -5409,13 +5471,14 @@ async function maybeReviewAndRewriteDraft({
 } = {}) {
     const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
     toast(`初稿已就绪，正在用 ${describeCriticApiConfig(settings().criticApi)} 审稿「${taskLabel}」…`, 'info');
-    const review = await runCriticReviewCall({
+    let currentUserCritique = String(userCritique || '').trim();
+    let currentReview = await runCriticReviewCall({
         task,
         draftText,
         styleFlags,
         userAsk,
         pinnedAsk,
-        userCritique,
+        userCritique: currentUserCritique,
         keep,
         keepChapters,
         adjustCurrent,
@@ -5424,14 +5487,14 @@ async function maybeReviewAndRewriteDraft({
         preserveCurrent,
         quiet: false,
     });
-    if (review?.cancelled) return { cancelled: true };
-    if (review?.blocked) {
+    if (currentReview?.cancelled) return { cancelled: true };
+    if (currentReview?.blocked) {
         toast('当前有其他生成任务正在进行，先直接采用本版初稿。', 'warning');
         return { raw, adoptedDraft: true };
     }
     if (origin && chatKey() !== origin) return { cancelled: true };
-    if (review?.error) {
-        const msg = String(review.error?.message || review.error || '未知错误');
+    if (currentReview?.error) {
+        const msg = String(currentReview.error?.message || currentReview.error || '未知错误');
         const keepDraft = await storyDialog({
             title: `审稿失败 · ${taskLabel}`,
             body: `<p class="sd-dialog-note">审稿阶段出错：${esc(msg)}</p><p class="sd-dialog-hint">你可以直接采纳刚刚生成好的初稿，或取消放弃本次结果。</p>`,
@@ -5443,18 +5506,65 @@ async function maybeReviewAndRewriteDraft({
         return keepDraft ? { raw, adoptedDraft: true } : { cancelled: true };
     }
 
-    const decision = await openCriticConfirmDialog({
-        task,
-        draftText,
-        critiqueResult: review,
-        isPreSave: true,
-    });
-    if (!decision) return { cancelled: true };
-    if (decision.action === 'adopt') return { raw, adoptedDraft: true };
+    let draftUserNote = '';
+    let decision = null;
+    while (true) {
+        decision = await openCriticConfirmDialog({
+            task,
+            draftText,
+            critiqueResult: currentReview,
+            isPreSave: true,
+            initialUserNote: draftUserNote,
+        });
+        if (!decision) return { cancelled: true };
+        if (decision.action === 'adopt') return { raw, adoptedDraft: true };
+        if (decision.action !== 'reReview') break;
+
+        const note = String(decision.fields?.userNote || '').trim();
+        const editedCritique = String(decision.fields?.critique || '').trim();
+        const focusParts = [currentUserCritique];
+        if (note) focusParts.push(note);
+        else if (editedCritique && editedCritique !== String(currentReview?.cleanCritique || '').trim()) {
+            focusParts.push(`请参考以下调整后的审稿侧重重新审校：\n${editedCritique}`);
+        }
+        const nextUserCritique = mergeCriticNotes(...focusParts);
+        toast(`正在带即时意见重新审稿「${taskLabel}」…`, 'info');
+        const nextReview = await runCriticReviewCall({
+            task,
+            draftText,
+            styleFlags,
+            userAsk,
+            pinnedAsk,
+            userCritique: nextUserCritique,
+            keep,
+            keepChapters,
+            adjustCurrent,
+            replacingEpic,
+            epicMode,
+            preserveCurrent,
+            quiet: false,
+        });
+        if (origin && chatKey() !== origin) return { cancelled: true };
+        if (nextReview?.cancelled) return { cancelled: true };
+        if (nextReview?.blocked) {
+            toast('当前有其他生成任务正在进行，暂时保留上一次审稿单。', 'warning');
+            draftUserNote = note;
+            continue;
+        }
+        if (nextReview?.error) {
+            toast(`重审失败：${String(nextReview.error?.message || nextReview.error || '未知错误')}（已保留上一版审稿单）`, 'error');
+            draftUserNote = note;
+            continue;
+        }
+        currentUserCritique = nextUserCritique;
+        currentReview = nextReview;
+        draftUserNote = '';
+    }
 
     const finalCritique = String(decision.fields?.critique || '').trim();
-    if (!finalCritique) {
-        toast('修改单为空，已直接采纳初稿。', 'info');
+    const userNote = String(decision.fields?.userNote || '').trim();
+    if (!finalCritique && !userNote) {
+        toast('修改单与即时意见均为空，已直接采纳初稿。', 'info');
         return { raw, adoptedDraft: true };
     }
     if (origin && chatKey() !== origin) return { cancelled: true };
@@ -5464,6 +5574,7 @@ async function maybeReviewAndRewriteDraft({
         task,
         draftText,
         critiqueText: finalCritique,
+        userNote,
         keep,
         keepChapters,
         adjustCurrent,
@@ -5474,6 +5585,38 @@ async function maybeReviewAndRewriteDraft({
     if (!rewrittenRaw) return { rewriteFailed: true };
     if (origin && chatKey() !== origin) return { cancelled: true };
     return { raw: rewrittenRaw, rewritten: true };
+}
+
+/** 把组装好的修改交接单发给对应层级的生成器执行重写覆盖。 */
+async function dispatchSavedPlanRewrite(task, { handoff = '', beat = 0, replaceId = '', keep = 0, keepChapters = 0, styleFlags = null } = {}) {
+    if (task === 'epic') {
+        return await generateEpic({ quiet: false, force: true, mode: 'evolve', entry: keepChapters, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    if (task === 'chapter') {
+        return await generateChapter({
+            quiet: false,
+            regenerate: true,
+            force: true,
+            keep: keep > 0 ? keep : 0,
+            restart: keep === 0,
+            critique: handoff,
+            style: styleFlags,
+            reviewAfter: false,
+        });
+    }
+    if (task === 'subdiv') {
+        return await generateSubdiv({ quiet: false, force: true, beat, critique: handoff, reviewAfter: false });
+    }
+    if (task === 'interlude') {
+        return await generateInterludeChapter({ quiet: false, force: true, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    if (task === 'thread') {
+        return await generateThread({ quiet: false, force: true, replaceId, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    if (task === 'side') {
+        return await generateInterlude({ quiet: false, force: true, replaceId, critique: handoff, style: styleFlags, reviewAfter: false });
+    }
+    return false;
 }
 
 /**
@@ -5534,75 +5677,121 @@ async function reviewSavedPlan(task, { beat = 0, replaceId = '' } = {}) {
 
     const origin = chatKey();
     const taskLabel = DIRECTOR_TASK_LABELS[task] || '剧情设计';
+
+    // 审前先给一个轻量即时意见入口（留空 = 直接按默认标准全盘审校）
+    let initialUserCritique = '';
+    while (true) {
+        const pre = await openPreReviewDialog({ task, draftText, initialNote: initialUserCritique });
+        if (!pre) return false;
+        initialUserCritique = String(pre.fields?.userCritique || '').trim();
+        if (origin && chatKey() !== origin) return false;
+        if (pre.action === 'directRewrite') {
+            if (!initialUserCritique) {
+                toast('请先写一句即时意见再点直接重写，或点击「🔍 开始审稿」让审稿编辑全盘体检。', 'info');
+                continue;
+            }
+            const directHandoff = buildDirectorRewriteHandoff({
+                task,
+                draftText,
+                critiqueText: '',
+                userNote: initialUserCritique,
+                keep,
+                keepChapters,
+            });
+            return await dispatchSavedPlanRewrite(task, { handoff: directHandoff, beat, replaceId, keep, keepChapters, styleFlags });
+        }
+        break;
+    }
+
     toast(`正在用 ${describeCriticApiConfig(s.criticApi)} 审稿当前「${taskLabel}」…`, 'info');
-    const review = await runCriticReviewCall({
+    let currentUserCritique = initialUserCritique;
+    let currentReview = await runCriticReviewCall({
         task,
         draftText,
         styleFlags,
         pinnedAsk: pinnedAskText(task),
+        userCritique: currentUserCritique,
         keep,
         keepChapters,
         epicMode: task === 'epic' ? 'evolve' : '',
         quiet: false,
     });
-    if (review?.cancelled || review?.blocked) {
-        if (review?.blocked) toast(generationBlockReason(`审稿·${taskLabel}`) || '当前有其他生成任务正在进行。', 'info');
+    if (currentReview?.cancelled || currentReview?.blocked) {
+        if (currentReview?.blocked) toast(generationBlockReason(`审稿·${taskLabel}`) || '当前有其他生成任务正在进行。', 'info');
         return false;
     }
     if (origin && chatKey() !== origin) return false;
-    if (review?.error) {
-        toast(`审稿失败：${String(review.error?.message || review.error || '未知错误')}`, 'error');
+    if (currentReview?.error) {
+        toast(`审稿失败：${String(currentReview.error?.message || currentReview.error || '未知错误')}`, 'error');
         return false;
     }
 
-    const decision = await openCriticConfirmDialog({
-        task,
-        draftText,
-        critiqueResult: review,
-        isPreSave: false,
-    });
-    if (!decision || decision.action !== 'rewrite') return false;
+    let draftUserNote = '';
+    let decision = null;
+    while (true) {
+        decision = await openCriticConfirmDialog({
+            task,
+            draftText,
+            critiqueResult: currentReview,
+            isPreSave: false,
+            initialUserNote: draftUserNote,
+        });
+        if (!decision) return false;
+        if (decision.action !== 'reReview') break;
+
+        const note = String(decision.fields?.userNote || '').trim();
+        const editedCritique = String(decision.fields?.critique || '').trim();
+        const focusParts = [currentUserCritique];
+        if (note) focusParts.push(note);
+        else if (editedCritique && editedCritique !== String(currentReview?.cleanCritique || '').trim()) {
+            focusParts.push(`请参考以下调整后的审稿侧重重新审校：\n${editedCritique}`);
+        }
+        const nextUserCritique = mergeCriticNotes(...focusParts);
+        toast(`正在带即时意见重新审稿当前「${taskLabel}」…`, 'info');
+        const nextReview = await runCriticReviewCall({
+            task,
+            draftText,
+            styleFlags,
+            pinnedAsk: pinnedAskText(task),
+            userCritique: nextUserCritique,
+            keep,
+            keepChapters,
+            epicMode: task === 'epic' ? 'evolve' : '',
+            quiet: false,
+        });
+        if (origin && chatKey() !== origin) return false;
+        if (nextReview?.cancelled) return false;
+        if (nextReview?.blocked) {
+            toast(generationBlockReason(`审稿·${taskLabel}`) || '当前有其他生成任务正在进行，暂时保留上一次审稿单。', 'info');
+            draftUserNote = note;
+            continue;
+        }
+        if (nextReview?.error) {
+            toast(`重审失败：${String(nextReview.error?.message || nextReview.error || '未知错误')}（已保留上一版审稿单）`, 'error');
+            draftUserNote = note;
+            continue;
+        }
+        currentUserCritique = nextUserCritique;
+        currentReview = nextReview;
+        draftUserNote = '';
+    }
+
+    if (decision.action !== 'rewrite') return false;
     const finalCritique = String(decision.fields?.critique || '').trim();
-    if (!finalCritique) {
-        toast('修改单为空，已保持当前方案不变。', 'info');
+    const userNote = String(decision.fields?.userNote || '').trim();
+    if (!finalCritique && !userNote) {
+        toast('修改单与即时意见均为空，已保持当前方案不变。', 'info');
         return false;
     }
     const handoff = buildDirectorRewriteHandoff({
         task,
         draftText,
         critiqueText: finalCritique,
+        userNote,
         keep,
         keepChapters,
     });
-
-    if (task === 'epic') {
-        return await generateEpic({ quiet: false, force: true, mode: 'evolve', entry: keepChapters, critique: handoff, style: styleFlags, reviewAfter: false });
-    }
-    if (task === 'chapter') {
-        return await generateChapter({
-            quiet: false,
-            regenerate: true,
-            force: true,
-            keep: keep > 0 ? keep : 0,
-            restart: keep === 0,
-            critique: handoff,
-            style: styleFlags,
-            reviewAfter: false,
-        });
-    }
-    if (task === 'subdiv') {
-        return await generateSubdiv({ quiet: false, force: true, beat, critique: handoff, reviewAfter: false });
-    }
-    if (task === 'interlude') {
-        return await generateInterludeChapter({ quiet: false, force: true, critique: handoff, style: styleFlags, reviewAfter: false });
-    }
-    if (task === 'thread') {
-        return await generateThread({ quiet: false, force: true, replaceId, critique: handoff, style: styleFlags, reviewAfter: false });
-    }
-    if (task === 'side') {
-        return await generateInterlude({ quiet: false, force: true, replaceId, critique: handoff, style: styleFlags, reviewAfter: false });
-    }
-    return false;
+    return await dispatchSavedPlanRewrite(task, { handoff, beat, replaceId, keep, keepChapters, styleFlags });
 }
 
 /**
@@ -5630,8 +5819,14 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     const canSyncTailOnly = canSyncMain && curBeat < mainBeats.length;
     const playedBeats = Math.max(0, Math.min(mainBeats.length, curBeat - 1));
     const defaultKeepMode = canKeepCurrent ? 'adjust' : 'lock';
-    const defaultMinTotal = Math.min(24, written + (canKeepCurrent ? 2 : 1));
-    const defaultTotal = Math.min(24, Math.max(defaultMinTotal, currentTotal + 1));
+    const defaultMinTotal = extending
+        ? Math.min(24, written + (canKeepCurrent ? 2 : 1))
+        : (rebuilding ? 1 : Math.max(1, written));
+    const defaultTotal = extending
+        ? Math.min(24, Math.max(defaultMinTotal, currentTotal + 1))
+        : (rebuilding
+            ? chaptersPerEpic()
+            : Math.min(24, Math.max(defaultMinTotal, currentTotal || chaptersPerEpic())));
 
     const body = document.createElement('div');
     body.className = 'sd-epic-form';
@@ -5641,12 +5836,32 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     // ★ 朱批只在「确实有上一版可批」时出现：没有旧章表时这一栏没有意义，
     //   空摆一栏反而让人以为非填不可。
     const canCritique = epicStarted(epic) && currentTotal > 0;
+    const chapterPresetButtons = rebuilding
+        ? [3, 4, 5, 6, 8].map((n) => `<button type="button" class="sd-btn sd-extend-preset" data-total="${n}">${n} 章</button>`).join('')
+        : [
+            ...(currentTotal - 1 >= 1 ? [`<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal - 1}">-1 章（共 ${currentTotal - 1} 章）</button>`] : []),
+            ...(currentTotal >= 1 ? [`<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal}">原 ${currentTotal} 章</button>`] : []),
+            ...(currentTotal + 1 <= 24 ? [`<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal + 1}">+1 章（共 ${currentTotal + 1} 章）</button>`] : []),
+            ...(currentTotal + 2 <= 24 ? [`<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal + 2}">+2 章（共 ${currentTotal + 2} 章）</button>`] : []),
+        ].join('');
+    const chapterCountControl = `
+        <label class="sd-dialog-field">
+            <span>${rebuilding
+                ? `这一部打算排几章（默认 ${chaptersPerEpic()} 章，支持 1~24 章，仅本次生效）`
+                : `调整后整部共几章（当前共 ${currentTotal} 章，支持 ${defaultMinTotal}~24 章，可加也可减）`}</span>
+            <div class="sd-row">
+                <input data-field="total" type="number" min="${defaultMinTotal}" max="24" step="1" value="${defaultTotal}">
+                ${chapterPresetButtons}
+            </div>
+            <span class="sd-note sd-extend-delta"></span>
+        </label>
+    `;
     const extendControls = extending ? `
         ${canKeepCurrent ? `<label class="sd-dialog-field">
             <span>对当前正在演的第 ${written + 1} 章${mainTitle ? `「${esc(mainTitle)}」` : ''}怎么处理</span>
             <select data-field="keepMode">
                 <option value="adjust" selected>微调第 ${written + 1} 章收尾衔接（推荐）：前 ${written} 章不动；第 ${written + 1} 章不动已演主干，只改收尾以顺畅接出新第 ${written + 2} 章</option>
-                <option value="lock">完全锁定前 ${written + 1} 章不动：第 1~${written + 1} 章一字不改，只从第 ${written + 2} 章起扩充/重排</option>
+                <option value="lock">完全锁定前 ${written + 1} 章不动：第 1~${written + 1} 章一字不改，只从第 ${written + 2} 章起调整/重排</option>
                 <option value="unlock">从第 ${written + 1} 章起整章重排：只保留已完结的前 ${written} 章，第 ${written + 1} 章起整体重新规划</option>
             </select>
         </label>
@@ -5654,35 +5869,25 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
             <input type="checkbox" data-field="syncMain">
             <span class="sd-extend-sync-label"></span>
         </label>
-        <p class="sd-note sd-extend-sync-note" hidden></p>` : ''}` : `<p class="sd-dialog-pin">🔒 <b>保留前 ${written} 章</b>（已完结的前 ${written} 章一字不动，从第 ${written + 1} 章起重新规划与扩充）</p>`}
-        <label class="sd-dialog-field">
-            <span>调整后整部共几章（当前共 ${currentTotal} 章，支持 ${defaultMinTotal}~24 章）</span>
-            <div class="sd-row">
-                <input data-field="total" type="number" min="${defaultMinTotal}" max="24" step="1" value="${defaultTotal}">
-                ${currentTotal >= defaultMinTotal ? `<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal}">原 ${currentTotal} 章（只重排后续）</button>` : ''}
-                ${currentTotal + 1 <= 24 ? `<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal + 1}">+1 章（共 ${currentTotal + 1} 章）</button>` : ''}
-                ${currentTotal + 2 <= 24 ? `<button type="button" class="sd-btn sd-extend-preset" data-total="${currentTotal + 2}">+2 章（共 ${currentTotal + 2} 章）</button>` : ''}
-            </div>
-            <span class="sd-note sd-extend-delta"></span>
-        </label>
-    ` : '';
+        <p class="sd-note sd-extend-sync-note" hidden></p>` : ''}` : `<p class="sd-dialog-pin">🔒 <b>保留前 ${written} 章</b>（已完结的前 ${written} 章一字不动，从第 ${written + 1} 章起重新规划与调整章数）</p>`}
+        ${chapterCountControl}
+    ` : chapterCountControl;
     body.innerHTML = `
         <p class="sd-dialog-note">
             ${extending
-                ? `<b>重排后续 / 扩充加章</b>：在<b>保留已发生章节一字不动</b>的前提下，对后面还没演完的章节打通重排，并可整体加章扩写。<br>
+                ? `<b>重排后续 / 调整章数</b>：在<b>保留已发生章节一字不动</b>的前提下，对后面还没演完的章节打通重排，可自由<b>加章扩写或减章收束</b>。<br>
                    模型会统筹协调<b>高潮落点、各章起承转合与伏笔章号</b>（不会只往结尾硬贴一章水账）。`
                 : `<b>篇章 = 一部完整的大故事</b>（有自己的大高潮与终局），由若干「章」组成；
                    <b>每一章自己也是一个完整的小故事</b>，之后再交给主线细化成拍。<br>
-                   所以神谕在这里要交的是：<b>在争什么 + 章表（每一章是什么）+ 大高潮落在哪一章</b>。
-                   你只需要说清<b>你想要什么样的故事</b>，章节它会自己排。`}
+                   你可以在上方自定本次<b>总章数（1~24 章）</b>，并在下方说明想要的剧情或各章大致方向；如果想完全手写每一章，也可以回「篇章」页直接手改或点「✏️ 手写自定篇章」。`}
         </p>
         ${extendControls}
         ${formatPinnedBanner(pinnedEpic, pinnedEpicStyle)}
         <label class="sd-dialog-field">
-            <span>你对${extending ? '后续重排与加章' : '这条篇章'}的要求 / 倾向<b>（留空 = 让它自己按角色卡与当前剧情判断）</b></span>
+            <span>你对${extending ? '后续重排与章数调整' : '这条篇章'}的要求 / 倾向<b>（留空 = 让它自己按角色卡与当前剧情判断）</b></span>
             <textarea data-field="ask" rows="5" placeholder="${extending
-                ? '例如：&#10;· 在高潮前多加一章铺垫，把试探与伏笔做足再进大高潮&#10;· 刚刚那章高潮还不够，再加一章写清余波、代价清算和人物态度变化&#10;· 后面多写人情拉扯，不要一笔带过直接结局'
-                : '例如：&#10;· 我想要一条关于「旧账被人翻出来」的线，别搞世界危机&#10;· 主角身边的人至少有一个会背叛，但不要太早&#10;· 结局别是简单的胜利，留一点没解决的东西&#10;· 少写打斗，多写人情与试探'}">${esc(pinnedEpic)}</textarea>
+                ? '例如：&#10;· 在高潮前多加一章铺垫，把试探与伏笔做足再进大高潮&#10;· 后半段太散了，精简减掉一章，把冲突收紧到 4 章收官&#10;· 刚刚那章高潮还不够，再加一章写清余波、代价清算和人物态度变化'
+                : '例如：&#10;· 我想要一条关于「旧账被人翻出来」的线，别搞世界危机&#10;· 第 1 章先从茶楼试探写起，第 2 章再翻出旧账，第 3 章正面摊牌&#10;· 结局别是简单的胜利，留一点没解决的东西&#10;· 少写打斗，多写人情与试探'}">${esc(pinnedEpic)}</textarea>
         </label>
         ${renderStyleFlavorControls(pinnedEpicStyle, 'epic')}
         ${renderReviewOptionControl()}
@@ -5702,13 +5907,13 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         <p class="sd-dialog-hint">当前基调：${esc(currentTone)}　·　${rebuilding
             ? '本次是<b>重新定篇章</b>（换一部，<b>进度从第 1 章开始</b>）'
             : (extending
-                ? '本次是<b>重排后续 / 扩充加章</b>（同一部不换名，<b>已锁定章节与进度不变</b>）'
+                ? '本次是<b>重排后续 / 调整章数</b>（同一部不换名，<b>已锁定章节与进度不变</b>）'
                 : '本次是<b>按现在的情况重新校准</b>（长线不丢，路线可改；<b>已经演过的章与进度都不动</b>）')}<br>
         ${pinHint('包括审查打回、自动换章')}<br>
         ${CRITIQUE_HINT}</p>
     `;
 
-    if (extending) {
+    {
         const keepModeSelect = body.querySelector('[data-field="keepMode"]');
         const syncWrap = body.querySelector('.sd-extend-sync-wrap');
         const syncCheckbox = body.querySelector('[data-field="syncMain"]');
@@ -5716,11 +5921,16 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         const syncNote = body.querySelector('.sd-extend-sync-note');
         const totalInput = body.querySelector('[data-field="total"]');
         const deltaNote = body.querySelector('.sd-extend-delta');
-        const syncExtendHints = () => {
-            const km = canKeepCurrent ? String(keepModeSelect?.value || defaultKeepMode) : 'lock';
-            const k = km === 'lock' && canKeepCurrent ? Math.min(currentTotal, written + 1) : written;
-            const minTotal = Math.min(24, km === 'adjust' ? written + 2 : k + 1);
-            if (syncWrap) {
+        const presetBtns = Array.from(body.querySelectorAll('.sd-extend-preset'));
+        const syncChapterHints = () => {
+            const km = extending && canKeepCurrent ? String(keepModeSelect?.value || defaultKeepMode) : 'lock';
+            const k = extending
+                ? (km === 'lock' && canKeepCurrent ? Math.min(currentTotal, written + 1) : written)
+                : (rebuilding ? 0 : written);
+            const minTotal = extending
+                ? Math.min(24, km === 'adjust' ? written + 2 : k + 1)
+                : (rebuilding ? 1 : Math.max(1, written));
+            if (extending && syncWrap) {
                 const allowSync = km === 'unlock' ? canSyncMain : (km === 'adjust' && canSyncTailOnly);
                 syncWrap.hidden = !allowSync;
                 if (syncCheckbox && !allowSync) syncCheckbox.checked = false;
@@ -5732,7 +5942,7 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
                             : `同时按新篇章整章重排当前「主线」（默认不改；当前第 1 拍尚未演完，勾选后将按新篇章重写第 1~${mainBeats.length} 拍）`);
                 }
             }
-            if (syncNote) {
+            if (extending && syncNote) {
                 const showLastBeatNote = km === 'adjust' && canSyncMain && !canSyncTailOnly;
                 syncNote.hidden = !showLastBeatNote;
                 if (showLastBeatNote) {
@@ -5745,37 +5955,50 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
                 if (curVal < minTotal) totalInput.value = String(minTotal);
                 if (curVal > 24) totalInput.value = '24';
             }
+            presetBtns.forEach((btn) => {
+                const v = Math.round(toNumber(btn.dataset.total, 0));
+                btn.disabled = v < minTotal || v > 24;
+            });
             const t = Math.max(minTotal, Math.min(24, Math.round(toNumber(totalInput?.value, defaultTotal))));
             const diff = t - currentTotal;
             if (deltaNote) {
-                const scopeDesc = km === 'adjust' && canKeepCurrent
-                    ? `🔒 第 1~${k} 章不动 · 🔧 第 ${k + 1} 章仅微调收尾衔接 · ✎ 重排第 ${k + 2}~${t} 章`
-                    : `🔒 第 1~${k} 章不动 · ✎ 重排第 ${k + 1}~${t} 章`;
-                deltaNote.textContent = `${scopeDesc}（调整后共 ${t} 章；${diff > 0 ? `比原章表多 ${diff} 章` : diff < 0 ? `比原章表少 ${-diff} 章` : '总章数不变'}）。`;
+                if (rebuilding) {
+                    deltaNote.textContent = `本次将按共 ${t} 章规划整部章表（仅本次生效，不改「设定」页默认 ${chaptersPerEpic()} 章）。`;
+                } else if (extending) {
+                    const scopeDesc = km === 'adjust' && canKeepCurrent
+                        ? `🔒 第 1~${k} 章不动 · 🔧 第 ${k + 1} 章仅微调收尾衔接 · ✎ 重排第 ${k + 2}~${t} 章`
+                        : `🔒 第 1~${k} 章不动 · ✎ 重排第 ${k + 1}~${t} 章`;
+                    deltaNote.textContent = `${scopeDesc}（调整后共 ${t} 章；${diff > 0 ? `比原章表多 ${diff} 章` : diff < 0 ? `比原章表少 ${-diff} 章` : '总章数不变'}）。`;
+                } else {
+                    const scopeDesc = k > 0
+                        ? (t > k ? `🔒 第 1~${k} 章不动 · ✎ 校准第 ${k + 1}~${t} 章` : `🔒 已演前 ${k} 章不动（收尾停在第 ${t} 章）`)
+                        : `✎ 校准第 1~${t} 章`;
+                    deltaNote.textContent = `${scopeDesc}（校准后共 ${t} 章；${diff > 0 ? `比原章表多 ${diff} 章` : diff < 0 ? `比原章表少 ${-diff} 章` : '总章数不变'}）。`;
+                }
             }
         };
-        keepModeSelect?.addEventListener('change', syncExtendHints);
-        totalInput?.addEventListener('input', syncExtendHints);
-        body.querySelectorAll('.sd-extend-preset').forEach((btn) => {
+        keepModeSelect?.addEventListener('change', syncChapterHints);
+        totalInput?.addEventListener('input', syncChapterHints);
+        presetBtns.forEach((btn) => {
             btn.addEventListener('click', () => {
-                if (!totalInput) return;
+                if (!totalInput || btn.disabled) return;
                 totalInput.value = String(btn.dataset.total || defaultTotal);
-                syncExtendHints();
+                syncChapterHints();
             });
         });
-        syncExtendHints();
+        syncChapterHints();
     }
 
     bindStyleFlavorControls(body, 'epic');
 
     const picked = await storyDialog({
-        title: rebuilding ? '重新定篇章（换一部）' : (extending ? '重排后续 / 扩充加章' : '按现在的情况重新校准'),
+        title: rebuilding ? '重新定篇章（换一部）' : (extending ? '重排后续 / 调整章数' : '按现在的情况重新校准'),
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
-            { label: '留空，让它自己判断', result: { go: true, blank: true, ask: '' }, ...(extending ? { emit: true } : {}) },
+            { label: '留空，让它自己判断', result: { go: true, blank: true, ask: '' }, emit: true },
             ...(hasPinnedEpic ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
-            { label: extending ? '按此重排 / 扩充（只这一次）' : '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
+            { label: extending ? '按此重排 / 调整（只这一次）' : '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
         ],
     });
@@ -5794,10 +6017,10 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
     const keepChapters = extending
         ? (canKeepCurrent && keepMode === 'lock' ? Math.min(currentTotal, written + 1) : written)
         : null;
-    const minExtend = Math.min(24, (keepChapters ?? written) + (adjustCurrent ? 2 : 1));
-    const targetChapters = extending
-        ? Math.max(minExtend, Math.min(24, Math.round(toNumber(picked.fields?.total, defaultTotal))))
-        : 0;
+    const minPickedTotal = extending
+        ? Math.min(24, (keepChapters ?? written) + (adjustCurrent ? 2 : 1))
+        : (rebuilding ? 1 : Math.max(1, written));
+    const targetChapters = Math.max(minPickedTotal, Math.min(24, Math.round(toNumber(picked.fields?.total, defaultTotal))));
     const syncMain = Boolean(extending && canSyncMain && keepMode !== 'lock' && picked.fields?.syncMain);
     // 弹窗里改过基调就顺手存下来（提示词会按新基调重写）。
     // ⚠ 只有带 fields 的按钮才会更新基调；字段回退默认不改动。
@@ -5830,8 +6053,8 @@ async function openEpicDialog({ mode = 'establish', entry = 0, diverged = '' } =
         const nextChapPlan = updatedChapters[written + 1] || '';
         const syncHint = [
             adjustCurrent
-                ? '篇章刚刚完成「重排后续 / 扩充加章」，并已微调本章收尾与后续章节衔接。'
-                : '篇章刚刚完成「重排后续 / 扩充加章」，并已重新规划当前章。',
+                ? '篇章刚刚完成「重排后续 / 调整章数」，并已微调本章收尾与后续章节衔接。'
+                : '篇章刚刚完成「重排后续 / 调整章数」，并已重新规划当前章。',
             curChapPlan ? `当前这一章更新后的规划：${curChapPlan}` : '',
             nextChapPlan ? `下一章的规划（本章收尾须自然引出它，不可提前写成大结局）：${nextChapPlan}` : '',
             adjustCurrent
@@ -6235,21 +6458,30 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
         ? Math.max(beforeWrittenSnapshot, Math.min(beforeTotalSnapshot, Math.round(toNumber(keepChapters, beforeWrittenSnapshot))))
         : null;
     const resolvedAdjust = Boolean(mode === 'extend' && adjustCurrent && resolvedKeep < beforeTotalSnapshot);
+    const requestedTarget = Math.round(toNumber(targetChapters, 0));
     const resolvedTarget = mode === 'extend'
         ? Math.max(Math.min(24, (resolvedKeep ?? beforeWrittenSnapshot) + (resolvedAdjust ? 2 : (beforeTotalSnapshot > 0 ? 1 : 0))), Math.min(24, Math.round(toNumber(targetChapters, beforeTotalSnapshot + 1))))
-        : 0;
+        : (mode === 'establish'
+            ? (requestedTarget > 0 ? Math.max(1, Math.min(24, requestedTarget)) : 0)
+            : (mode === 'evolve'
+                ? (requestedTarget > 0
+                    ? Math.max(Math.max(1, beforeWrittenSnapshot), Math.min(24, requestedTarget))
+                    : (beforeTotalSnapshot > 0 ? beforeTotalSnapshot : 0))
+                : (beforeTotalSnapshot > 0 ? beforeTotalSnapshot : 0)));
     const epicSystemPrompt = buildEpicSystemPrompt({
         mode,
         diverged,
         tone: toneDirective(settings().tone),
         chapter: mode === 'establish' ? 0 : Math.max(0, Math.round(toNumber(entry, 0))),
-        ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
+        ...(resolvedTarget > 0 ? { targetChapters: resolvedTarget } : {}),
+        ...(mode === 'extend' ? { keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
     });
     const epicTaskOptsBase = {
         replacingEpic: mode === 'establish',
         epicMode: mode,
         ...(style !== undefined ? { style } : {}),
-        ...(mode === 'extend' ? { targetChapters: resolvedTarget, keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
+        ...(resolvedTarget > 0 ? { targetChapters: resolvedTarget } : {}),
+        ...(mode === 'extend' ? { keepChapters: resolvedKeep, adjustCurrent: resolvedAdjust } : {}),
     };
     try {
         let raw = await askOracle({
@@ -9745,7 +9977,7 @@ async function manualAdvanceEpicChapter() {
     }
     const written = epicChapter(epic);
     if (written >= total) {
-        toast(`这一部的 ${total} 章已经全部标为写完 —— 要继续写请点「重排后续 / 扩充加章」或「重新定篇章（换一部）」。`, 'info');
+        toast(`这一部的 ${total} 章已经全部标为写完 —— 要继续写请点「重排后续 / 调整章数」或「重新定篇章（换一部）」。`, 'info');
         return false;
     }
     const next = Math.min(total, written + 1);
@@ -10660,7 +10892,7 @@ function renderEpicTab() {
                 <button type="button" class="sd-btn sd-prev-epic-chapter" title="篇章进度推多 / 推早了时，手动把已写章数 -1（退回上一章）" ${written <= 0 ? 'disabled' : ''}>退回一章</button>
             </div>` : ''}
             <details class="sd-fold">
-                <summary>✏️ 直接改章表（一条一行；编号会自动重排）</summary>
+                <summary>✏️ 直接改章表（一条一行，可自由增删改章节；编号会自动重排）</summary>
                 <div class="sd-fold-body">
                     <textarea name="epic-chapters" rows="${Math.max(4, total + 1)}">${esc(chapters.map((text, i) => `${i + 1}. ${text}`).join('\n'))}</textarea>${fieldPromptHint('epic_chapters')}
                 </div>
@@ -10680,9 +10912,9 @@ function renderEpicTab() {
         <div class="sd-card">
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-btn-primary sd-save-epic">保存篇章</button>
-                <button type="button" class="sd-btn sd-extend-epic" title="保留前面已演（或当前正在演）的章不动，重排后续章节并可增加整章（自动协调高潮与起伏）">重排后续 / 扩充加章</button>
-                <button type="button" class="sd-btn sd-evolve-epic" title="剧情走偏时，按当前进度把还没写的几章重新校准回来（总章数不变）">按现在的情况重新校准</button>
-                <button type="button" class="sd-btn sd-review-epic" title="先由审稿编辑审一遍当前篇章（自动锁住已演章不动，重点查五阶关系锁、套路重复与第 1 章衔接），确认修改单后再重写">🔍 审稿并重写</button>
+                <button type="button" class="sd-btn sd-extend-epic" title="保留前面已演（或当前正在演）的章不动，重排后续章节并可自由加章或减章（自动协调高潮与起伏）">重排后续 / 调整章数</button>
+                <button type="button" class="sd-btn sd-evolve-epic" title="剧情走偏时，按当前进度把还没写的几章重新校准回来（可选保持原章数或自定章数）">按现在的情况重新校准</button>
+                <button type="button" class="sd-btn sd-review-epic" title="先写即时意见并由审稿编辑审一遍当前篇章（自动锁住已演章不动），确认修改单后再重写">🔍 审稿并重写</button>
                 <button type="button" class="sd-btn sd-rebuild-epic">重新定篇章（换一部）</button>
                 ${epicHistoryCount() ? `<button type="button" class="sd-btn sd-epic-undo" title="回到上一次被覆盖之前的那一版；当前这版会留进历史，随时能再切回来">↩ 回到上一版</button>` : ''}
                 <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
@@ -10692,6 +10924,7 @@ function renderEpicTab() {
         </div>` : `
         <div class="sd-row">
             <button type="button" class="sd-btn sd-btn-primary sd-rebuild-epic">现在定一部篇章</button>
+            <button type="button" class="sd-btn sd-manual-epic" title="不调模型，直接手写篇章标题与各章内容（一行一章）">✏️ 手写自定篇章</button>
             ${mainLive ? '<button type="button" class="sd-btn sd-btn-danger sd-clear-plan" title="把当前主线的章目标与所有拍删掉，等它自然重新生成">清空主线</button>' : ''}
             <button type="button" class="sd-btn sd-export-log" title="把篇章与主线导成 Markdown（可复制 / 下载）">导出记录</button>
         </div>
@@ -10719,6 +10952,9 @@ function renderEpicTab() {
     });
     host.querySelector('.sd-rebuild-epic')?.addEventListener('click', () => {
         void openEpicDialog({ mode: 'establish', entry: 0 });
+    });
+    host.querySelector('.sd-manual-epic')?.addEventListener('click', () => {
+        void openManualEpicDialog();
     });
     host.querySelector('.sd-clear-plan')?.addEventListener('click', () => { void confirmClearStoryPlan(); });
     host.querySelector('.sd-export-log')?.addEventListener('click', () => { void exportStoryLog(); });
@@ -10871,6 +11107,99 @@ function openPromptLog() {
     void storyDialog({ title: '发给模型的提示词', body, wide: true, actions: [{ label: '关闭', result: null, kind: 'ok' }] });
 }
 
+/** ★ 0.74.2：不调 AI，直接手写创建 / 录入一部自定义篇章（自定标题与任意章数章表）。 */
+async function openManualEpicDialog() {
+    const body = document.createElement('div');
+    body.className = 'sd-manual-epic-form';
+    body.innerHTML = `
+        <p class="sd-dialog-note">不调模型，直接手写一部你想要的篇章：每一行就是一章（不限章数，保存时自动编号）。之后随时可以在「篇章」页直接增删改或让 AI 校准。</p>
+        <label class="sd-dialog-field">
+            <span>篇章标题</span>
+            <input data-field="title" placeholder="例如：北境旧账">
+        </label>
+        <label class="sd-dialog-field">
+            <span>篇章概述（这一部在争什么；选填）</span>
+            <textarea data-field="line" rows="2" placeholder="例如：旧案名录重现，各方试探与角力逐渐升温。"></textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>章表<b>（每行一章，可自由写任意章数；前缀编号可写可不写）</b></span>
+            <textarea data-field="chapters" rows="6" placeholder="1. 起：茶楼旧客带来半份名录，两人试探彼此底线&#10;2. 承：查访旧馆撞见熟人，线索指向城西&#10;3. 转：夜宴暗潮涌动，真相与立场正面碰撞&#10;4. 合：尘埃暂落，留下未尽余波"></textarea>
+            <span class="sd-note sd-manual-epic-count">当前已填 0 章</span>
+        </label>
+        <div class="sd-dialog-row">
+            <label class="sd-dialog-field">
+                <span>已演完第几章（默认 0，从第 1 章开始）</span>
+                <input data-field="written" type="number" min="0" max="24" step="1" value="0">
+            </label>
+            <label class="sd-dialog-field">
+                <span>大高潮（选填）</span>
+                <input data-field="climax" placeholder="例如：第 3 章 · 夜宴摊牌">
+            </label>
+        </div>
+        <label class="sd-dialog-field">
+            <span>伏笔（选填，用「；」或换行分开）</span>
+            <textarea data-field="hooks" rows="2" placeholder="例如：半份残缺名录；失踪账房的下落"></textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>既成事实（选填，不可撤销的事实与当前关系阶段）</span>
+            <textarea data-field="ledger" rows="2" placeholder="例如：双方目前处于第 2 阶（好感期），已约定同行查账"></textarea>
+        </label>
+    `;
+    const chArea = body.querySelector('[data-field="chapters"]');
+    const countNote = body.querySelector('.sd-manual-epic-count');
+    const writtenInput = body.querySelector('[data-field="written"]');
+    const syncCount = () => {
+        const n = splitBeats(chArea?.value || '').length;
+        if (countNote) countNote.textContent = `当前已填 ${n} 章`;
+        if (writtenInput) {
+            writtenInput.max = String(Math.max(0, n));
+            const cur = Math.round(toNumber(writtenInput.value, 0));
+            if (cur > n) writtenInput.value = String(n);
+            if (cur < 0) writtenInput.value = '0';
+        }
+    };
+    chArea?.addEventListener('input', syncCount);
+    syncCount();
+
+    const picked = await storyDialog({
+        title: '✏️ 手写自定篇章',
+        body,
+        wide: true,
+        actions: [
+            { label: '取消', result: null, kind: 'cancel' },
+            { label: '保存并启用这部篇章', result: { save: true }, kind: 'ok', emit: true },
+        ],
+    });
+    if (!picked?.save) return false;
+    const fields = picked.fields || {};
+    const chapters = splitBeats(fields.chapters || '');
+    const title = String(fields.title || '').trim();
+    const line = String(fields.line || '').trim();
+    if (!title && !line && !chapters.length) {
+        toast('标题、概述和章表不能全为空。', 'warning');
+        return false;
+    }
+    const hooks = String(fields.hooks || '')
+        .split(/[；;\n]/).map((text) => text.trim()).filter(Boolean);
+    const written = Math.max(0, Math.min(chapters.length, Math.round(toNumber(fields.written, 0))));
+    const prev = epicOf(rootOf());
+    if (epicStarted(prev)) rememberEpicVersion(prev, { why: 'manual' });
+    await patchEpic({
+        [EP.title]: title || '自定篇章',
+        [EP.line]: line,
+        [EP.chapters]: chapters,
+        [EP.chapter]: written,
+        [EP.climax]: String(fields.climax || '').trim(),
+        [EP.hooks]: hooks,
+        [EP.ledger]: String(fields.ledger || '').trim(),
+        [EP.updated]: new Date().toISOString(),
+    });
+    syncMainInjection();
+    render();
+    toast(`已保存手写篇章《${title || '自定篇章'}》（共 ${chapters.length} 章，已写 ${written} 章）。`, 'success');
+    return true;
+}
+
 /** 保存篇章手改。 */
 async function saveEpicFromForm() {
     const host = panel?.querySelector('.sd-epic-tab');
@@ -10878,12 +11207,15 @@ async function saveEpicFromForm() {
     const chapters = splitBeats(host.querySelector('[name="epic-chapters"]')?.value || '');
     const hooks = String(host.querySelector('[name="epic-hooks"]')?.value || '')
         .split(/[；;\n]/).map((text) => text.trim()).filter(Boolean);
+    const curEpic = epicOf(rootOf());
+    const clampedWritten = Math.max(0, Math.min(chapters.length, epicChapter(curEpic)));
     // ★ 0.62.0：手改保存也留一版历史（改坏了能翻回来）
-    rememberEpicVersion(epicOf(rootOf()), { why: 'manual' });
+    rememberEpicVersion(curEpic, { why: 'manual' });
     await patchEpic({
         [EP.title]: String(host.querySelector('[name="epic-title"]')?.value || '').trim(),
         [EP.line]: String(host.querySelector('[name="epic-line"]')?.value || '').trim(),
         [EP.chapters]: chapters,
+        [EP.chapter]: clampedWritten,
         [EP.climax]: String(host.querySelector('[name="epic-climax"]')?.value || '').trim(),
         [EP.hooks]: hooks,
         [EP.ledger]: String(host.querySelector('[name="epic-ledger"]')?.value || '').trim(),
@@ -10891,7 +11223,7 @@ async function saveEpicFromForm() {
     });
     syncMainInjection();
     render();
-    toast(`篇章已保存（章表 ${chapters.length} 章）。`, 'success');
+    toast(`篇章已保存（章表 ${chapters.length} 章，已写 ${clampedWritten} 章）。`, 'success');
 }
 
 // 阶段十四：悬浮窗
