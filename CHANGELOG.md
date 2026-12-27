@@ -1,5 +1,19 @@
 # 更新记录
 
+## 0.74.3（自用分支）
+
+- 新增**主线生成「自动拆细拍承接长细节」两步流水线 + 细拍查看/编辑 + 一键自动细拍本章**，彻底解决在章节要求里输入大段高密度细节时被主线单拍字数上限压扁或丢细节的痛点：
+  - **章节弹窗新增勾选开关 & 拍数上限对齐（`index.js` `openChapterDialog()` / `openRemainingReplanDialog()` / `renderAutoSubdivOptionControl()`）**：
+    - 在「设计下一章 / 重新生成本章」与「只重排剩下的拍」弹窗新增 `🧩 自动拆细拍承接长细节` 复选框；勾选后主线拍仍保持简练骨架（不漏大阶段），主线落盘（若勾选审稿则先审定稿再落盘）后自动进入第 2 步批量细拍分配；
+    - 顺手修正 `openChapterDialog()` 中拍数输入上限硬编码为 `6` 的问题，统一对齐主面板 `BEAT_MIN~BEAT_MAX`（`3~8` 拍）；并补齐「留空，让它自己判断」按钮 `emit: true` 以保留修改后的拍数与复选开关。
+  - **模型自主判断哪拍要细拍、各分 2~6 段且零细节遗漏（`index.js` `buildAutoSubdivSystemPrompt()` / `generateAutoSubdivs()` / `writeSubdivEntriesBatch()` / `designMaxTokens()`、`model.js` `subdivBatchFromRaw()` / `subdivFromBlock()`）**：
+    - 新增 `task: 'subdiv_batch'` 全局批量细拍任务与 8192 最小输出 token 地板（防多拍细拍截断）；由模型以整章全局视角自主判定哪些拍需细拍、哪些简短过渡拍跳过、每拍拆 2~6 段（不受全局固定 `subdivCount` 压死），逐条核对用户长要求与朱批并零遗漏落进对应拍的 `【局面推进】｜【导演着墨】`；
+    - 局部重排勾选该功能时仅评估新重排的剩余拍，保留前序已演拍的细分不动；`generateChapter()` 落盘前自动拍下要求与风味快照，避免新章标题变化清空 `chapterPin` 导致第 2 步丢要求。
+  - **主线页细分管理配套增强（`index.js` `renderMainTab()` / `openSubdivInspectorDialog()` / `openAutoSubdivDialog()`）**：
+    - 每条已排细分新增 `👁 查看/编辑` 按钮，支持随时展开核对分析与各段全文并手改保存；
+    - 细分卡片新增 `🧩 一键自动细拍本章` 入口，支持对已有主线章（未演拍或整章）随时一键补跑自动细拍。
+  - **版本号与测试**：版本号同步升至 `0.74.3`；新增 `tests/auto-subdiv.test.js` 覆盖多拍 `<StorySubBeats>` 解析、局部重排保护、提示词规则、源码接线与端到端写入，全量测试通过。
+
 ## 0.74.2（自用分支）
 
 - 补齐**审稿与重审流程的「即时意见」与「带意见重审」能力**，并完善**篇章自定章数、减章与手写自定篇章入口**：

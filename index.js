@@ -60,7 +60,7 @@ import {
     renderMainSection, renderThreadsSection, renderInterludeSection, renderContractSection, renderInjectionHeader,
     renderInterludeChapterSection, renderStoryLog, stripScriptChunks, transportErrorOf,
     // ★ 0.51.0：一拍写不完就细分（见 model.js 里 SUBDIV 那段说明）
-    SUBDIV, SD, subdivOf, subdivActive, subdivAdvance, subdivFromBlock, parseSubdivSegment, renderSubdivSection,
+    SUBDIV, SD, subdivOf, subdivActive, subdivAdvance, subdivFromBlock, subdivBatchFromRaw, parseSubdivSegment, renderSubdivSection,
     // ★ 0.52.0：可以提前把后面几拍也排好（按拍号存，到那一拍自动生效）
     SUBDIV_TABLE, subdivTable, subdivAt,
     chapterFromBlock, threadFromBlock, interludeFromBlock, interludeChapterFromBlock,
@@ -87,7 +87,7 @@ const SCHEMA_VERSION = 1;
  * 插件版本 —— **只用于显示**（真正的版本号在 `manifest.json`，酒馆按它判断有没有更新）。
  * ⚠ 改 manifest 的版本号时这里也要跟着改：`probe-about` 钉住了两者一致。
  */
-const VERSION = '0.74.2';
+const VERSION = '0.74.3';
 let coop = null;
 
 /** 我们自己的四个注入槽。故事神谕的引导用 'story_oracle_plan'，别的扩展也用各自的名字，互不占用。 */
@@ -2620,7 +2620,7 @@ function focusedStateBlock(task, { replacingEpic = false, regenerate = false, ke
     const root = rootOf();
     const lines = [];
     const isChapter = task === 'chapter';
-    const isSubdiv = task === 'subdiv';
+    const isSubdiv = task === 'subdiv' || task === 'subdiv_batch';
 
     // ── 篇章：这一册是什么故事、写了几章、**这一章该是什么**、还没兑现的伏笔 ──
     const epic = epicOf(root);
@@ -3480,7 +3480,94 @@ function buildSubdivSystemPrompt({ beat: wantBeat = 0, rejected = null } = {}) {
     );
     return lines.join('\n');
 }
-function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaining = 0, keep = 0, evolution = '', preserveCurrent = false } = {}) {
+
+/**
+ * ★ 0.74.3：整章（或剩余拍）自动规划并批量生成细拍的系统提示词。
+ * 与单拍细分（buildSubdivSystemPrompt）的核心区别：
+ *   1. 由模型以全局视角自主判断「哪些拍需要细拍、哪些简短过渡拍直接跳过」；
+ *   2. 每拍拆成几段（2~6 段）完全按该拍承载的细节密度自由决定，不受设置里固定 subdivCount 限制；
+ *   3. 强制逐条核对用户长要求 / 钉住要求 / 朱批，把具体动作、物品描写、台词意图与展开要求
+ *      100% 分配到最合适的拍与段里，不丢细节也不在相邻拍间重复写。
+ */
+function buildAutoSubdivSystemPrompt({ minBeat = 1, maxBeat = 0 } = {}) {
+    const s = settings();
+    const root = rootOf();
+    const main = mainOf(root);
+    const beats = beatsOf(main);
+    const total = beats.length;
+    const lo = Math.max(1, Math.min(Math.max(1, total), Math.round(toNumber(minBeat, 1))));
+    const hi = maxBeat > 0
+        ? Math.max(lo, Math.min(Math.max(1, total), Math.round(toNumber(maxBeat, total))))
+        : Math.max(lo, total);
+    const title = String(unwrap(main[MAIN_TITLE]) ?? '').trim();
+    const goal = String(unwrap(main[MAIN_GOAL]) ?? '').trim();
+    const scope = String(unwrap(main[MAIN_SCOPE]) ?? '').trim();
+
+    const lines = [
+        '你是「故事导演」的剧情设计师，为一个正在进行的角色扮演服务。',
+        '你的唯一任务：阅读当前这一章已经排好的「主线拍表」以及用户提供的「详细要求 / 朱批 / 风味开关」，**以整章全局视角自主判断哪些拍需要细拍、每拍分别拆成几段（2~6 段）**，把用户长要求中的全部细节与需要放慢展开的内容无遗漏地落进对应拍的细拍分镜里。',
+        '规则优先级：用户在本插件里明确提出的要求与朱批（最高优先，凡用户明确写出的细节、动作步骤、物品描写、人物反应、台词意图与要求展开的内容必须全部忠实保留并展开，绝不以“精简/克制”为由删减）> 近期对话的现实处境与既成事实 > 当前章拍表与章目标 > 本提示词里的设计规则 > 角色卡与世界书里的既有设定（只能沿用、不能改写）。',
+        '你不写正文，只交一份按拍号分块组织的细拍分镜与导演着墨嘱托。',
+        '',
+        ...COMMON_RULES,
+        '⚠ 上述铁律在「自动细拍」里的落地边界（防止丢细节或写太干）：',
+        '- 「只设计走向，不写台词、不写露骨描写」指不替正文模型代写完整正文段落；**但用户原文明确指定的台词关键词/含义、具体动作顺序、独特感官与物品特征，必须完整写进对应段的【局面推进】或【导演着墨】里，点名让正文模型照着展开写透，绝不删减或泛化敷衍**。',
+        '- 「不许安排 {{user}} 的行为」约束的是不得替 {{user}} 越权做未交代的新决定；若用户自己在长要求里明确写定了某段互动、查验或反应，请以世界侧契机、外在变化及【导演着墨】的方式如实承接并留出可互动余地，不要把用户明确要演的桥段硬删掉。',
+        '',
+    ];
+
+    if (title || goal) lines.push(`当前这一章${title ? `《${title}》` : ''}${goal ? `（章目标：${goal}）` : ''}：共 ${total} 拍。`);
+    if (scope) lines.push(`本章范围：${scope}`);
+    if (total > 0) {
+        lines.push(`本次需要评估的拍号范围：**第 ${lo} 拍 ～ 第 ${hi} 拍**（范围外的拍号不要输出）。`);
+        lines.push('本章拍表如下：');
+        for (let i = 0; i < total; i++) {
+            const no = i + 1;
+            const mark = no < lo || no > hi ? '（范围外·跳过）' : '（本次评估）';
+            lines.push(`　第 ${no} 拍${mark}：${beats[i]}`);
+        }
+        lines.push('');
+    }
+
+    lines.push(
+        '===== 一、自主判断是否需要细拍与分段数量（不套死固定段数）=====',
+        '1. **哪几拍需要细拍（模型自主裁定）**：',
+        '   - **必须细拍的拍**：承载了用户长要求里的具体细节清单、多步动作/互动流程、重要物品外观与特性、人物情绪/关系升温、需要放慢写透或用户要求“展开补充更多细节”的拍，**必须**输出该拍的细拍区块；',
+        '   - **直接跳过的拍**：只是简短时空过渡、一句环境余波或本来一两句就能一层写完的留白拍，**不要硬凑细拍**，直接跳过不输出该拍区块；',
+        '   - 若整章都非常简练、确实没有任何拍需要细拍，仅输出一个 `<StorySubBeats>` 并在其中写 `无需细分: 〔简短原因〕`。',
+        '2. **每拍拆成几段（2~6 段自由裁定）**：',
+        '   - 完全由该拍承载的细节密度与动作回合数决定，**可在 2~6 段之间自由选择**（比如细节中等拆 2~3 段，高密度多步骤互动可拆 4~6 段），让每一段恰好撑起一层数千字正文，既不赶也不水。',
+        '3. **零遗漏、不重复的全局细节分配**：',
+        '   - 动笔前先在脑中把「用户要求 / 钉住要求 / 朱批」拆成逐条细节清单（包括降临/过程、人物反应、动作先后顺序、关键词/话意、物品外观与特性、心理与余波等）；',
+        '   - 把每一条细节精准分配到最匹配的那一拍的某一段里，确保**100% 全部落位、无一遗漏**，且同一细节不要在相邻拍里重复写一遍；',
+        '   - 若用户明确要求“展开讲完 / 补充更多细节”，在忠实保留原细节的基础上，在每段的【导演着墨】里进一步点名正文模型应从哪些感官、动作过渡、对话反应与氛围细节入手放慢写透。',
+        '',
+        '===== 二、每段写法规范（双层结构 + 尾巴留活口）=====',
+        '- 每拍内从 `1.` 连续编号，每段必须采用**双层结构**：`【局面推进】… ｜ 【导演着墨】…`；',
+        '- **【局面推进】**：写清本段的前因契机、世界侧与人物的具体动作顺序、关键器物/环境/状态变化与留给 {{user}} 的画面；',
+        '- **【导演着墨】**：直接向写正文模型点名发力点——① 必须落地的具体细节、关键词/话意、物品特征与慢写过程（不可一笔带过）；② 建议放慢展开的感官、微动作、对话试探或氛围拉扯；③ 第 2 段起须注明上文衔接指引（若前文已收尾直接切入；若前文仍在延续先陪演透；若停在开放尾巴先几笔自然补收再进本段）；',
+        '- **尾巴留活口**：除用户明确要求某段直接切转/收束外，段尾不要擅自写死成“睡去/散场即止”，留在气氛犹温、方便 {{user}} 回应或顺势续演的开放处；',
+        '- **格式防错**：段内不要另起数字编号行（如 `1.` / `2.` / `一、`），需要列点时用 `① ② ③` 串在同一段内；每拍细拍只负责把该拍写透，结局仍落在该拍原定收口，不抢演后续拍。',
+        `- 整体节奏：${(INTENSITIES[s.intensity] || INTENSITIES.normal).label}。`,
+        '',
+        '按下面格式输出：为**每一个需要细拍的拍**各输出一个独立的 `<StorySubBeats>` 区块（不需要细拍的拍直接省略，不必输出），标签原样照写：',
+        '',
+        '<StorySubBeats>',
+        '拍号: 〔阿拉伯数字拍号，例如 2〕',
+        '分析: 〔说明本拍承接了用户要求里的哪些具体细节、为何拆成这几段、各段重点慢写什么〕',
+        '标题: 〔这一拍细拍的概括标题，一句话〕',
+        '段: 共 K 段（2~6 自由决定），从 1 连续编号',
+        '1. 【局面推进】〔第 1 段推进的局面与承接的具体细节〕｜【导演着墨】〔点名正文模型如何把这些细节放慢写透，留活口不越拍〕',
+        '2. 【局面推进】〔第 2 段推进的局面与承接的具体细节〕｜【导演着墨】〔①先按上文状态自然衔接上一尾巴；②点名本段必须写透的具体细节、动作与氛围；③不越拍〕',
+        '</StorySubBeats>',
+        '',
+        '（若还有其他需要细拍的拍，紧接着再输出下一个 `<StorySubBeats>...</StorySubBeats>` 区块；只需输出需要细拍的拍。）',
+        '',
+        ...DESIGN_BOTH,
+    );
+    return lines.join('\n');
+}
+function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaining = 0, keep = 0, evolution = '', preserveCurrent = false, autoSubdiv = false } = {}) {
     const s = settings();
     const root = rootOf();
     const main = mainOf(root);
@@ -3727,6 +3814,9 @@ function buildChapterSystemPrompt({ regenerate = false, rejected = null, remaini
             : `- 目标拍数为 **${budget} 拍**（默认按 ${budget} 拍排布；仅在实在无合理过渡可补或停在重大危机路口时最多允许少 1 拍，即 ${minGoal}~${budget} 拍；主线骨架偏短时用日常/过渡/并行暗流短拍补实，不把一件事硬切凑数）。`,
         '- 每拍只写 1~2 句简练提纲（约 40~90 字），交代局面变化与留给 {{user}} 的行动/抉择空间；遇开战、遇险等关节节点必须停在可选路口，不预先写死战斗流程与胜负。',
         '- 每拍独占一行，用 `1. ` 起头。',
+        ...(autoSubdiv ? [
+            '- **【自动细拍已开启】**：用户已勾选「自动拆细拍承接细节」——本章主线拍负责稳稳搭齐用户要求里的**所有大阶段与核心环节**（切勿为了压缩而删掉任何关键桥段或阶段），单拍仍保持简练提纲粒度即可；所有长细节、具体过程描写与展开将在本章落盘后自动分配进各拍细拍中，无需强塞进单拍正文。',
+        ] : []),
         '',
         `- 整体节奏：${intensity.label} —— ${intensity.directive}`,
         '',
@@ -4198,7 +4288,8 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
     //   手动提交带 taskOpts.style 时以本次勾选为准，插件自动重生成未传 style 时自动继承同层钉住的风味。
     const styleFlags = taskOpts.style !== undefined
         ? (typeof normalizeStyleFlags === 'function' ? normalizeStyleFlags(taskOpts.style) : null)
-        : (typeof pinnedStyleFlags === 'function' ? pinnedStyleFlags(task) : null);
+        : (typeof pinnedStyleFlags === 'function' ? pinnedStyleFlags(task === 'subdiv_batch' ? 'chapter' : task) : null);
+    const styleTask = task === 'subdiv_batch' ? 'subdiv' : task;
     const styleBudget = task === 'subdiv'
         ? Math.max(1, Math.min(6, Math.round(toNumber(settings().subdivCount, 2))))
         : task === 'chapter'
@@ -4207,7 +4298,7 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
                 ? Math.max(1, Math.round(toNumber(taskOpts.count || settings().interludeBeats, 3)))
                 : 0;
     const styleBlock = typeof styleDirectiveBlock === 'function' && styleFlags
-        ? styleDirectiveBlock(styleFlags, task, { budget: styleBudget })
+        ? styleDirectiveBlock(styleFlags, styleTask, { budget: styleBudget })
         : '';
     if (styleBlock) blocks.push(styleBlock);
     // ★ 朱批（用户对上一版的不满）放在用户输入的**最后**、紧贴尾注，模型最容易照它动。
@@ -4222,6 +4313,8 @@ async function buildUserPrompt(task, userText = '', taskOpts = {}) {
         side: '请按上面的格式输出一个 <StoryInterlude> 区块。',
         // ★ 0.51.0：一拍细化成几格；0.69.0 / 0.72.0 / 0.72.1：双层「局面推进｜导演着墨」+ 尾巴留活口交由下一段按需衔接
         subdiv: '请先逐条核对上方的「用户要求 / 倾向」与「朱批」（最高优先；若与上一版展开或原拍默认写法冲突，一律照用户要求改），确保每一段都同时写出「【局面推进】」与面向正文模型的「【导演着墨】」（写清前因过程、围绕当前事件多写日常对话互动、点名感情提升与放慢细节）；同时严格注意**段尾留活口（不写到「两人睡去 / 入眠 / 彻底沉睡 / 散场即止」把气氛收死）**，并在第 2 段起的【导演着墨】里注明按上文情况先自然衔接/补收上一段尾巴再进入本段，最后按上面的格式输出一个 <StorySubBeats> 区块。',
+        // ★ 0.74.3：整章（或剩余拍）自动规划并批量细拍
+        subdiv_batch: '请先逐条核对上方的「用户要求 / 倾向」「钉住要求」与「朱批」（最高优先），把其中每一个具体细节、动作顺序、物品特征、台词意图与要求展开的内容逐一映射到本章最合适的拍与段里，确保零遗漏且不重复；由你自主判断本次评估范围内哪些拍需要细拍、哪些简短过渡拍可以跳过，以及需要细拍的拍各拆成几段（2~6 段自由决定）；每段均须采用「【局面推进】… ｜ 【导演着墨】…」双层结构，最后为每一个需要细拍的拍各输出一个带 `拍号: N` 的 `<StorySubBeats>` 区块。',
         epic: taskOpts.epicMode === 'extend'
             ? (taskOpts.adjustCurrent
                 ? `请先逐条落实上方的「用户要求 / 倾向」与「朱批」（最高优先），严格保持第 1~${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0)))} 章一字不变；保持第 ${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0))) + 1} 章主干不变并微调其收尾「合」以顺畅引出第 ${Math.max(0, Math.round(toNumber(taskOpts.keepChapters, 0))) + 2} 章；按新目标共 ${Math.max(1, Math.round(toNumber(taskOpts.targetChapters, chaptersPerEpic())))} 章统筹重排后续章节（同步协调大高潮章号、起承转合节奏与伏笔兑现，并对齐近期对话现实处境与五阶关系真实阶段），再按上面的格式输出一个 <StoryEpic> 区块。`
@@ -4563,12 +4656,14 @@ function oracleApi() { return window.StoryOracleAPI; }
  * （神谕认 `run(messages, {maxTokens})`；direct 路径上它自己还会再往上抬，只升不降。）
  */
 const DESIGN_MIN_MAX_TOKENS = 4096;
-function designMaxTokens() {
+const AUTO_SUBDIV_MIN_MAX_TOKENS = 8192;
+function designMaxTokens(minFloor = DESIGN_MIN_MAX_TOKENS) {
+    const floor = Math.max(DESIGN_MIN_MAX_TOKENS, Math.round(toNumber(minFloor, DESIGN_MIN_MAX_TOKENS)));
     try {
         const st = oracleApi()?.context?.getSettings?.();
         const want = Number(st?.maxTokens);
-        return Math.max(DESIGN_MIN_MAX_TOKENS, Number.isFinite(want) && want > 0 ? Math.round(want) : 0);
-    } catch { return DESIGN_MIN_MAX_TOKENS; }
+        return Math.max(floor, Number.isFinite(want) && want > 0 ? Math.round(want) : 0);
+    } catch { return floor; }
 }
 
 /**
@@ -4638,7 +4733,9 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
             : task === 'interlude' ? buildInterludeChapterSystemPrompt({ rejected, count: taskOpts.count })
                 // ★ 0.51.0：把某一拍拆成几格（写细一点）
                 : task === 'subdiv' ? buildSubdivSystemPrompt({ beat: taskOpts.beat, rejected })
-                    : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))), preserveCurrent: Boolean(taskOpts.preserveCurrent) }));
+                    // ★ 0.74.3：整章（或剩余拍）自动判断并批量细拍
+                    : task === 'subdiv_batch' ? buildAutoSubdivSystemPrompt({ minBeat: taskOpts.minBeat, maxBeat: taskOpts.maxBeat })
+                        : buildChapterSystemPrompt({ regenerate, rejected, keep, remaining: Math.max(0, Math.round(toNumber(remaining, 0))), preserveCurrent: Boolean(taskOpts.preserveCurrent), autoSubdiv: Boolean(taskOpts.autoSubdiv) }));
     const system = configuredSystemPrompt(builtin, {
         task, regenerate, rejected, keep, remaining,
         epicMode: taskOpts.epicMode,
@@ -4668,8 +4765,8 @@ async function askOracle({ task = 'chapter', userText = '', regenerate = false, 
         ], {
             signal: ctl?.signal,
             onDelta: (full) => { if (current()) genChars = String(full || '').length; },
-            //  0.41.10：设计调用至少 4096 输出预算（见 designMaxTokens 的说明）
-            maxTokens: designMaxTokens(),
+            //  0.41.10：设计调用至少 4096 输出预算（见 designMaxTokens 的说明）；批量细拍至少 8192 防截断
+            maxTokens: designMaxTokens(task === 'subdiv_batch' ? AUTO_SUBDIV_MIN_MAX_TOKENS : DESIGN_MIN_MAX_TOKENS),
         });
     } catch (error) {
         if (!current()) {
@@ -5150,6 +5247,126 @@ async function generateSubdiv({ quiet = true, userText = '', force = false, crit
 }
 
 /**
+ * ★ 0.74.3：批量把自动细拍结果写进 `主线.细分表`。
+ * replaceRange=true 时，先清空 [minBeat, maxBeat] 范围内的旧细拍再写入本次结果；
+ * 范围外（例如已演完的前 keep 拍）的细分一律原样保留。
+ */
+async function writeSubdivEntriesBatch(entries, { minBeat = 1, maxBeat = 8, replaceRange = false } = {}) {
+    const table = subdivTable(mainState());
+    const lo = Math.max(1, Math.round(toNumber(minBeat, 1)));
+    const hi = Math.max(lo, Math.round(toNumber(maxBeat, 8)));
+    if (replaceRange) {
+        for (const rawKey of Object.keys(table)) {
+            const no = Math.round(toNumber(rawKey, 0));
+            if (no >= lo && no <= hi) delete table[rawKey];
+        }
+    }
+    const writtenBeats = [];
+    let totalSegments = 0;
+    for (const [rawKey, entry] of Object.entries(entries || {})) {
+        const no = Math.round(toNumber(entry?.beat ?? rawKey, 0));
+        const items = Array.isArray(entry?.items) ? entry.items.map((x) => String(x ?? '').trim()).filter(Boolean) : [];
+        if (!no || no < lo || no > hi || !items.length) continue;
+        table[no] = {
+            beat: no,
+            title: String(entry?.title ?? '').trim(),
+            plan: String(entry?.plan ?? '').trim(),
+            items,
+            current: 1,
+        };
+        writtenBeats.push(no);
+        totalSegments += items.length;
+    }
+    writtenBeats.sort((a, b) => a - b);
+    await patchMain({ [SUBDIV_TABLE]: subdivTableRaw(table), [SUBDIV]: null });
+    return { writtenBeats, totalSegments };
+}
+
+/**
+ * ★ 0.74.3：整章（或剩余拍）自动规划并批量生成细拍。
+ * 由模型以全局视角自主判断哪些拍需要细拍、各分几段（2~6 段），
+ * 将用户长要求中的全部细节无遗漏落入对应拍的细分表。
+ */
+async function generateAutoSubdivs({
+    quiet = false,
+    userText = '',
+    critique = '',
+    style = undefined,
+    minBeat = 1,
+    maxBeat = 0,
+    replaceRange = false,
+    origin = '',
+} = {}) {
+    if (!mvu()?.getMvuData) {
+        if (!quiet) toast('MVU 未加载：先确认酒馆助手与 MVU 装好了、这个聊天有变量。', 'warning');
+        return false;
+    }
+    const main = mainState();
+    const beats = beatsOf(main);
+    if (!beats.length) {
+        if (!quiet) toast('当前还没有主线拍表，无法自动生成细拍。', 'warning');
+        return false;
+    }
+    const lo = Math.max(1, Math.min(beats.length, Math.round(toNumber(minBeat, 1))));
+    const hi = maxBeat > 0
+        ? Math.max(lo, Math.min(beats.length, Math.round(toNumber(maxBeat, beats.length))))
+        : beats.length;
+    const chatOrigin = origin || chatKey();
+    if (chatOrigin && chatKey() !== chatOrigin) return false;
+    const generateToken = beginGenerate('自动细拍', { quiet });
+    if (!generateToken) return false;
+    toast(`主线已就绪，正在按你的细节要求自动规划第 ${lo}~${hi} 拍的细拍…`, 'info');
+    try {
+        const raw = await askOracle({
+            task: 'subdiv_batch',
+            quiet,
+            userText,
+            taskOpts: {
+                critique,
+                minBeat: lo,
+                maxBeat: hi,
+                ...(style !== undefined ? { style } : {}),
+            },
+        });
+        if (raw === ORACLE_CANCELLED) return false;
+        if (raw === null) return false;
+        if (chatOrigin && chatKey() !== chatOrigin) {
+            console.info('[故事导演] 自动细拍期间切换了聊天，本次结果未落盘。');
+            return false;
+        }
+        const parsed = subdivBatchFromRaw(raw, { minBeat: lo, maxBeat: hi, maxItemsPerBeat: 6 });
+        if (parsed.skipped) {
+            if (replaceRange) await writeSubdivEntriesBatch({}, { minBeat: lo, maxBeat: hi, replaceRange: true });
+            syncMainInjection();
+            if (panel && !panel.hidden) render();
+            toast(`模型评估本次第 ${lo}~${hi} 拍均无需细拍${parsed.reason ? `（${parsed.reason}）` : ''}，已保持主线原貌。`, 'info');
+            return true;
+        }
+        if (!parsed.count) {
+            reportBlockFailure('StorySubBeats', raw, '未解析到带有效「拍号: N」的 <StorySubBeats> 区块；主线章已保留，可在「主线 → 细分」里点「一键自动细拍本章」重试。');
+            return false;
+        }
+        const { writtenBeats, totalSegments } = await writeSubdivEntriesBatch(parsed.entries, {
+            minBeat: lo,
+            maxBeat: hi,
+            replaceRange,
+        });
+        syncMainInjection();
+        if (panel && !panel.hidden) render();
+        toast(`已自动为第 ${writtenBeats.join('、')} 拍生成细拍（共 ${writtenBeats.length} 拍 / ${totalSegments} 段），演到对应拍时自动生效。`, 'success');
+        return true;
+    } catch (error) {
+        console.debug('[故事导演] 自动细拍生成失败', error);
+        const failure = noteGenerateFailure(error);
+        toast(`自动细拍未完成（主线章已保留）：${failureToastText(failure)}`, failure.kind === 'other' ? 'error' : 'warning');
+        return false;
+    } finally {
+        endGenerate(generateToken);
+        if (panel && !panel.hidden) render();
+    }
+}
+
+/**
  * 两个生成弹窗**共用**的尾部提示 —— 避免同一句话在两处一字不差地抄一遍。
  *
  * 弹窗是一次只出现一个的，所以它们各自必须自解释；但「这句话本身」只该有一个出处：
@@ -5258,6 +5475,22 @@ function renderReviewOptionControl() {
 /** 从弹窗提交的 fields 里读取 reviewAfter 布尔值。 */
 function readReviewFlagFromFields(fields) {
     return Boolean(fields && typeof fields === 'object' && fields.reviewAfter);
+}
+
+/** ★ 0.74.3：章节弹窗共用的「自动拆细拍承接长细节」开关。 */
+function renderAutoSubdivOptionControl(checked = false) {
+    return `
+        <label class="sd-review-toggle sd-autosubdiv-toggle">
+            <input type="checkbox" data-field="autoSubdiv" ${checked ? 'checked' : ''}>
+            <span>🧩 自动拆细拍承接长细节（生成主线后，由模型自主判断哪几拍要细拍、各分 2~6 段）</span>
+            <small>适合写了大量剧情细节并要求展开时勾选：主线保持简练骨架，全部细节自动无遗漏落进对应拍的细拍</small>
+        </label>
+    `;
+}
+
+/** 从弹窗提交的 fields 里读取 autoSubdiv 布尔值。 */
+function readAutoSubdivFlagFromFields(fields) {
+    return Boolean(fields && typeof fields === 'object' && fields.autoSubdiv);
 }
 
 /** 构造可供审稿核查的纯净区块文本。 */
@@ -6099,12 +6332,13 @@ async function openChapterDialog({ regenerate = false } = {}) {
         </label>
         ${renderStyleFlavorControls(pinnedChapterStyle, 'chapter')}
         ${renderReviewOptionControl()}
+        ${renderAutoSubdivOptionControl(false)}
         ${canCritique ? `<label class="sd-dialog-field">
             <span>朱批 —— 上一版拍列表<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 跟上一版几乎一样，只换了地点和人名&#10;· 第 2 拍就摊牌了，太快，我要慢慢试&#10;· 全是打斗，我要的是人情和试探"></textarea>
         </label>` : ''}
-        <label class="sd-dialog-field"><span>这一章几拍（共 3~6 拍）</span>
-            <input data-field="beats" type="number" min="3" max="6" step="1" value="${esc(String(settings().beatTarget))}">
+        <label class="sd-dialog-field"><span>这一章几拍（共 ${BEAT_MIN}~${BEAT_MAX} 拍）</span>
+            <input data-field="beats" type="number" min="${BEAT_MIN}" max="${BEAT_MAX}" step="1" value="${esc(String(settings().beatTarget))}">
         </label>
         <p class="sd-dialog-hint">${regenerate ? '本次是<b>重新生成本章</b>（整章推倒重写）' : '本次是<b>设计下一章</b>'}　·　只想改后面几拍就用「主线」页的「只重排剩下的拍」。<br>
         ${pinHint('包括正文模型把这一章打回、重排剩下的拍')}换章后自动失效。<br>
@@ -6117,7 +6351,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
-            { label: '留空，让它自己判断', result: { go: true, ask: '' } },
+            { label: '留空，让它自己判断', result: { go: true, blank: true }, emit: true },
             ...(hasPinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
@@ -6128,9 +6362,10 @@ async function openChapterDialog({ regenerate = false } = {}) {
     if (picked.clear) { clearPin('chapter'); toast('已清掉钉住的章节要求。', 'info'); render(); return false; }
     if (!picked.go) return false;
 
-    const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const ask = picked.blank ? '' : (String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim());
     const style = readStyleFlagsFromFields(picked.fields);
     const reviewAfter = readReviewFlagFromFields(picked.fields);
+    const autoSubdiv = readAutoSubdivFlagFromFields(picked.fields);
     // ★ 朱批：只批这一次，**不进钉住**。
     const critique = String(picked.fields?.critique || '').trim();
     // 拍数顺手存下来（只有带 fields 的那两条路）
@@ -6146,7 +6381,7 @@ async function openChapterDialog({ regenerate = false } = {}) {
 
     // ★「重新生成本章」与「设计下一章」都是开一整章（拍号从第 1 拍起，不继承上一章旧拍）。
     //   只想保留已演拍时走「只重排剩下的拍」（openRemainingReplanDialog）。
-    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter'), style, reviewAfter });
+    void generateChapter({ quiet: false, regenerate, restart: true, force: true, userText: userAskText(ask, 'chapter'), critique: critiqueText(critique, 'chapter'), style, reviewAfter, autoSubdiv, autoSubdivAsk: userAskText(ask, 'chapter') });
     return true;
 }
 
@@ -6335,6 +6570,152 @@ async function openSubdivDialog({ regenerate = false, beat: wantBeat = 0 } = {})
         critique: critiqueText(critique, 'subdiv'),
         style,
         reviewAfter,
+    });
+    return true;
+}
+
+/**
+ * ★ 0.74.3：查看并手改任意一拍的细拍（标题、分析、各段内容、当前段号）。
+ * 批量自动细拍一次落好几拍后，用户可随时点开核对细节有没有落全并微调。
+ */
+async function openSubdivInspectorDialog(wantBeat = 0) {
+    const main = mainState();
+    const beats = beatsOf(main);
+    const beat = Math.max(1, Math.round(toNumber(wantBeat, 0)) || currentBeat(main));
+    const entry = subdivAt(main, beat);
+    if (!entry || !Array.isArray(entry.items) || !entry.items.length) {
+        toast(`第 ${beat} 拍目前还没有细分。`, 'info');
+        return false;
+    }
+    const parentText = String(unwrap(beats[beat - 1]) ?? '').trim();
+    const body = document.createElement('div');
+    body.className = 'sd-chapter-form';
+    body.innerHTML = `
+        ${parentText ? `<p class="sd-dialog-pin">🎬 <b>第 ${beat} 拍原拍</b>：<br>${esc(parentText)}</p>` : ''}
+        <label class="sd-dialog-field">
+            <span>细分标题</span>
+            <input type="text" data-field="title" value="${esc(entry.title || '')}" placeholder="一句话概括这一拍的展开">
+        </label>
+        <label class="sd-dialog-field">
+            <span>拆分分析（记录这一拍承接了哪些细节与分段思路）</span>
+            <textarea data-field="plan" rows="3">${esc(entry.plan || '')}</textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>各段内容（一行一段，可用 <code>1. 【局面推进】… ｜ 【导演着墨】…</code>；当前共 <b data-role="seg-count">${entry.items.length}</b> 段）</span>
+            <textarea data-field="items" rows="10">${esc(entry.items.map((text, idx) => `${idx + 1}. ${text}`).join('\n'))}</textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>当前演到第几段（1~<span data-role="seg-max">${entry.items.length}</span>）</span>
+            <input type="number" data-field="current" min="1" max="${entry.items.length}" step="1" value="${esc(String(Math.min(entry.items.length, Math.max(1, entry.current || 1))))}">
+        </label>
+    `;
+    const itemsEl = body.querySelector('[data-field="items"]');
+    const countEl = body.querySelector('[data-role="seg-count"]');
+    const maxEl = body.querySelector('[data-role="seg-max"]');
+    const curEl = body.querySelector('[data-field="current"]');
+    const syncSegCount = () => {
+        const parsed = splitBeats(itemsEl?.value || '');
+        const total = Math.max(1, parsed.length);
+        if (countEl) countEl.textContent = String(parsed.length);
+        if (maxEl) maxEl.textContent = String(total);
+        if (curEl) {
+            curEl.max = String(total);
+            if (Number(curEl.value) > total) curEl.value = String(total);
+        }
+    };
+    itemsEl?.addEventListener('input', syncSegCount);
+
+    const picked = await storyDialog({
+        title: `查看 / 编辑第 ${beat} 拍细分`,
+        body,
+        wide: true,
+        actions: [
+            { label: '关闭', result: null, kind: 'cancel' },
+            { label: '保存修改', result: { save: true }, kind: 'ok', emit: true },
+        ],
+    });
+    if (!picked?.save) return false;
+    const nextItems = splitBeats(picked.fields?.items || '');
+    if (!nextItems.length) {
+        toast('至少保留 1 段内容；如果想删除这一拍细分，请直接点「丢弃」。', 'warning');
+        return false;
+    }
+    const nextCurrent = Math.max(1, Math.min(nextItems.length, Math.round(toNumber(picked.fields?.current, entry.current || 1))));
+    await writeSubdivEntry(beat, {
+        title: String(picked.fields?.title || '').trim(),
+        plan: String(picked.fields?.plan || '').trim(),
+        items: nextItems,
+        current: nextCurrent,
+    });
+    syncMainInjection();
+    if (panel && !panel.hidden) render();
+    toast(`已保存第 ${beat} 拍细分（共 ${nextItems.length} 段，当前第 ${nextCurrent} 段）。`, 'success');
+    return true;
+}
+
+/**
+ * ★ 0.74.3：对当前已有主线章一键运行「自动拆细拍承接长细节」。
+ * 适合生成主线时忘了勾选、或手改完拍表后想一次性把长细节分配进细拍。
+ */
+async function openAutoSubdivDialog() {
+    const s = settings();
+    syncChapterPin();
+    const main = mainState();
+    const beats = beatsOf(main);
+    if (!beats.length) {
+        toast('还没有主线拍表 —— 先设计或生成一章主线。', 'warning');
+        return false;
+    }
+    const cur = Math.max(1, Math.min(beats.length, currentBeat(main)));
+    const pinnedChapter = String(s.run.chapterPin || '').trim();
+    const pinnedChapterStyle = normalizeStyleFlags(s.run.chapterStylePin);
+    const body = document.createElement('div');
+    body.className = 'sd-chapter-form';
+    body.innerHTML = `
+        <p class="sd-dialog-note">
+            <b>一键自动细拍本章</b>：把你的长细节要求交给模型，由模型自行判断<b>哪些拍需要细拍、各分几段（2~6 段）</b>，把细节无遗漏落进对应拍的细分表（简短过渡拍会自动跳过）。
+        </p>
+        ${formatPinnedBanner(pinnedChapter, pinnedChapterStyle, '已自动预填到下方，可直接补充或修改')}
+        <label class="sd-dialog-field">
+            <span>要落进细拍的详细剧情 / 细节要求<b>（留空 = 按当前拍表与已钉住要求自行判断）</b></span>
+            <textarea data-field="ask" rows="7" placeholder="把需要展开、不能漏掉的细节写在这里（人物动作顺序、物品描写、台词意图、感官与情绪拉扯等）…">${esc(pinnedChapter)}</textarea>
+        </label>
+        <label class="sd-dialog-field">
+            <span>评估哪些拍</span>
+            <select data-field="scope">
+                <option value="remaining" selected>未演与当前拍（第 ${cur}~${beats.length} 拍；不碰已演拍）</option>
+                <option value="all">整章全部拍（第 1~${beats.length} 拍）</option>
+            </select>
+        </label>
+        <label class="sd-review-toggle">
+            <input type="checkbox" data-field="replaceRange" checked>
+            <span>覆盖所选范围内的旧细分（未选中的已演拍不受影响）</span>
+        </label>
+        ${renderStyleFlavorControls(pinnedChapterStyle, 'subdiv')}
+    `;
+    bindStyleFlavorControls(body, 'subdiv');
+
+    const picked = await storyDialog({
+        title: '🧩 一键自动细拍本章',
+        body,
+        actions: [
+            { label: '取消', result: null, kind: 'cancel' },
+            { label: '开始自动规划并生成细拍', result: { go: true }, kind: 'ok', emit: true },
+        ],
+    });
+    if (!picked?.go) return false;
+    const ask = String(picked.fields?.ask || '').trim();
+    const scope = String(picked.fields?.scope || 'remaining');
+    const minBeat = scope === 'all' ? 1 : cur;
+    const replaceRange = Boolean(picked.fields?.replaceRange);
+    const style = readStyleFlagsFromFields(picked.fields);
+    void generateAutoSubdivs({
+        quiet: false,
+        userText: userAskText(ask, 'chapter'),
+        style,
+        minBeat,
+        maxBeat: beats.length,
+        replaceRange,
     });
     return true;
 }
@@ -6630,7 +7011,7 @@ async function generateEpic({ quiet = true, userText = '', force = false, mode =
 /**
  * 生成新的一章主线（面板按钮 / 自动开章 / 重排剩余拍共用）。keep>0 时保留前 keep 拍不动。
  */
-async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null, style = undefined, reviewAfter = false } = {}) {
+async function generateChapter({ quiet = true, regenerate = false, rejected = null, userText = '', force = false, keep = undefined, restart = false, preserveCurrent = false, critique = '', onBlocked = null, style = undefined, reviewAfter = false, autoSubdiv = false, autoSubdivAsk = '' } = {}) {
     // ★ 先把 keep 归一成**明确的数字**，后面所有判断与落盘都用它。
     //   undefined = 自动：保住这一章已经演过的拍，新拍接在后面（默认行为，防「重生成把进度打回第 1 拍」）；
     //   0 / restart: true = 整章重来；
@@ -6675,6 +7056,13 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
     if (quiet) toast('正在请故事神谕设计下一章…');
     // 身份钉：神谕调用可能跨几十秒，期间用户可能切了聊天。为 A 聊天设计的章绝不能写进 B 聊天。
     const origin = chatKey();
+    // ★ 0.74.3：在 applyChapter 改变章名之前拍下本次要求与风味快照，防止新章标题切换清掉 chapterPin 导致自动细拍丢细节。
+    const autoSubdivAskSnapshot = String(autoSubdivAsk || '').trim()
+        || String(userText || '').trim()
+        || (typeof pinnedAskText === 'function' ? pinnedAskText('chapter') : '');
+    const autoSubdivStyleSnapshot = style !== undefined
+        ? style
+        : (typeof pinnedStyleFlags === 'function' ? pinnedStyleFlags('chapter') : undefined);
     const partialTarget = preserveActive ? Math.max(currentBeatCount, settings().beatTarget) : settings().beatTarget;
     try {
         let raw = await askOracle({
@@ -6691,6 +7079,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
                 remaining: keep > 0 ? remainingBeatBudget(keep, partialTarget) : 0,
                 ...(preserveActive ? { preserveCurrent: true } : {}),
                 ...(style !== undefined ? { style } : {}),
+                ...(autoSubdiv ? { autoSubdiv: true } : {}),
             },
         });
         if (raw === ORACLE_CANCELLED) return false;          // 用户中断：不记失败、不弹错
@@ -6744,6 +7133,7 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
                                 remaining: keep > 0 ? remainingBeatBudget(keep, partialTarget) : 0,
                                 ...(preserveActive ? { preserveCurrent: true } : {}),
                                 ...(style !== undefined ? { style } : {}),
+                                ...(autoSubdiv ? { autoSubdiv: true } : {}),
                             },
                         });
                     } finally { endGenerate(rwToken); }
@@ -6779,6 +7169,24 @@ async function generateChapter({ quiet = true, regenerate = false, rejected = nu
         }
         clearFailed(key);
         await applyChapter(chapter, { quiet: false, keep, preserveCurrent: preserveActive });
+        if (autoSubdiv && typeof generateAutoSubdivs === 'function') {
+            // 先释放章节生成锁，再进入第 2 步自动细拍（局部重排只评估新排出的第 keep+1..末尾拍）
+            endGenerate(generateToken);
+            const totalNow = beatsOf(mainState()).length;
+            if (totalNow > 0) {
+                const minBeat = keep > 0 ? Math.min(totalNow, keep + 1) : 1;
+                await generateAutoSubdivs({
+                    quiet,
+                    userText: autoSubdivAskSnapshot,
+                    critique,
+                    style: autoSubdivStyleSnapshot,
+                    minBeat,
+                    maxBeat: totalNow,
+                    replaceRange: false,
+                    origin,
+                });
+            }
+        }
         return true;
     } catch (error) {
         console.debug('[故事导演] 生成主线失败', error);
@@ -8532,6 +8940,7 @@ function renderMainTab() {
             const now = currentBeat(main);
             const state = no < now ? '已演完（可退回重演）' : (no === now ? `正在演第 ${Math.min(entry.current, entry.items.length)}/${entry.items.length} 段` : '演到时自动生效');
             return `<li class="sd-beat">${esc(`第 ${no} 拍 · ${entry.title || '（未命名）'} · ${entry.items.length} 段 · ${state}`)}`
+                + ` <button type="button" class="sd-btn sd-edit-subdiv-item" data-beat="${no}" title="查看或手改这一拍细分的分析与各段全文">👁 查看/编辑</button>`
                 + ` <button type="button" class="sd-btn sd-review-subdiv-item" data-beat="${no}" title="专审这一拍细分的【导演着墨】（严查 OOC 与段尾写死），确认修改单后再重写">🔍 审稿并重写</button>`
                 + ` <button type="button" class="sd-btn sd-drop-subdiv" data-beat="${no}" title="丢掉这一拍的细分（不影响拍表）">丢弃</button></li>`;
         }).join('')}</ul>`
@@ -8568,6 +8977,7 @@ function renderMainTab() {
             ${prepRows}
             <div class="sd-row">
                 <button type="button" class="sd-btn sd-subdiv-beat" title="选一拍：先分析它，再展开成几段（可以提前排还没到的拍）">细分一拍</button>
+                ${beats.length ? '<button type="button" class="sd-btn sd-auto-subdiv-chapter" title="把长细节要求交给模型，由模型自主判断哪些拍要细拍、各分几段并批量写入细分表">🧩 一键自动细拍本章</button>' : ''}
                 ${activeSubdiv ? `<button type="button" class="sd-btn sd-next-seg" title="正文模型忘了写「本拍已落」时，手动推进一段（最后一段推完，这一拍就落地）">手动推进一段</button>
                 <button type="button" class="sd-btn sd-prev-seg" title="这一段演歪了 / 演早了：退回上一段重演；已经在第 1 段就退回上一拍">退回一段</button>
                 <button type="button" class="sd-btn sd-end-subdiv" title="不细了：把这一拍直接算落地，回到本章下一拍">结束当前细分</button>` : ''}
@@ -8586,6 +8996,12 @@ function renderMainTab() {
     host.querySelector('.sd-generate-chapter')?.addEventListener('click', () => { void openChapterDialog({ regenerate: true }); });
     host.querySelector('.sd-regen-rest')?.addEventListener('click', () => { void openRemainingReplanDialog(); });
     host.querySelector('.sd-review-chapter')?.addEventListener('click', () => { void reviewSavedPlan('chapter'); });
+    host.querySelectorAll('.sd-edit-subdiv-item').forEach((button) => {
+        button.addEventListener('click', () => {
+            const no = Math.round(toNumber(button.dataset.beat, 0));
+            if (no) void openSubdivInspectorDialog(no);
+        });
+    });
     host.querySelectorAll('.sd-review-subdiv-item').forEach((button) => {
         button.addEventListener('click', () => {
             const no = Math.round(toNumber(button.dataset.beat, 0));
@@ -8594,6 +9010,7 @@ function renderMainTab() {
     });
     // ★ 0.52.0：细分入口也放到主线页（跟「当前」页同一个弹窗、同一份数据）
     host.querySelector('.sd-subdiv-beat')?.addEventListener('click', () => { void openSubdivDialog({ regenerate: false }); });
+    host.querySelector('.sd-auto-subdiv-chapter')?.addEventListener('click', () => { void openAutoSubdivDialog(); });
     host.querySelector('.sd-end-subdiv')?.addEventListener('click', () => { void endSubdivNow(); });
     // ★ 0.56.0：细分生效时，「推进一拍 / 退回一拍」这两颗按钮就是推进/退回一段
     host.querySelector('.sd-next-seg')?.addEventListener('click', () => { void manualAdvanceBeat(); });
@@ -9509,6 +9926,7 @@ async function openRemainingReplanDialog() {
         </label>
         ${renderStyleFlavorControls(pinnedChapterStyle, 'chapter')}
         ${renderReviewOptionControl()}
+        ${renderAutoSubdivOptionControl(false)}
         <label class="sd-dialog-field">
             <span>朱批 —— 原计划的剩余拍<b>哪里不行</b><b>（只这一次生效；不写 = 没批过）</b></span>
             <textarea data-field="critique" rows="3" placeholder="例如：&#10;· 剩的拍太快，第 3 拍就摊牌了&#10;· 地点接不上刚才的现场&#10;· 全是打斗，我要的是人情和试探"></textarea>
@@ -9521,7 +9939,7 @@ async function openRemainingReplanDialog() {
         body,
         actions: [
             { label: '取消', result: null, kind: 'cancel' },
-            { label: '留空，让它自己判断', result: { go: true, ask: '' } },
+            { label: '留空，让它自己判断', result: { go: true, blank: true }, emit: true },
             ...(hasPinnedChapter ? [{ label: '清掉钉住的要求', result: { go: false, clear: true } }] : []),
             { label: '按这些要求生成（只这一次）', result: { go: true, submit: true }, emit: true },
             { label: '记住它，每轮都带上', result: { go: true, submit: true, pin: true }, kind: 'ok', emit: true },
@@ -9530,24 +9948,25 @@ async function openRemainingReplanDialog() {
     if (!picked) return;
     if (picked.clear) { clearPin('chapter'); toast('已清掉钉住的章节要求。', 'info'); render(); return; }
     if (!picked.go) return;
-    const ask = String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim();
+    const ask = picked.blank ? '' : (String(picked.ask || '').trim() || String(picked.fields?.ask || '').trim());
     const style = readStyleFlagsFromFields(picked.fields);
     const reviewAfter = readReviewFlagFromFields(picked.fields);
+    const autoSubdiv = readAutoSubdivFlagFromFields(picked.fields);
     const critique = String(picked.fields?.critique || '').trim();
     if (picked.pin) {
         if (ask || hasStyleFlags(style)) { pinAsk({ task: 'chapter', ask, style }); toast('已记住这一章的要求 —— 以后重生成都会带上它。', 'success'); }
         else { clearPin('chapter'); }
     }
-    await regenerateRemainingBeats({ ask, critique, style, reviewAfter });
+    await regenerateRemainingBeats({ ask, critique, style, reviewAfter, autoSubdiv });
     return;
 }
 
 /** 只重排剩下的拍（已演过的不动）。 */
-async function regenerateRemainingBeats({ ask = '', critique = '', style = undefined, reviewAfter = false } = {}) {
+async function regenerateRemainingBeats({ ask = '', critique = '', style = undefined, reviewAfter = false, autoSubdiv = false } = {}) {
     const main = mainState();
     const beats = beatsOf(main);
     const beat = currentBeat(main);
-    if (!beats.length) { void generateChapter({ quiet: false, force: true, style }); return; }
+    if (!beats.length) { void generateChapter({ quiet: false, force: true, style, reviewAfter, autoSubdiv }); return; }
     if (beat > beats.length) {
         toast('这一章的拍已经全部演过了——点「设计下一章」，或先用「重新生成本章」整章重写。', 'info');
         return;
@@ -9566,7 +9985,7 @@ async function regenerateRemainingBeats({ ask = '', critique = '', style = undef
         `请按现在的处境与用户要求重新设计，并且**只给剩余的拍**（目标 ${budget} 拍${budget > 1 ? `，确不宜续排或停在重大危机路口时最多允许少 1 拍即 ${minGoal}~${budget} 拍` : ''}，不要超过 ${budget} 拍）。`,
         '章标题 / 分卷 / 范围 / 章目标 通常照原样给回（可以微调措辞；若用户要求或朱批明确调整了本章走向，也可随之调整）。',
     ].filter(Boolean).join('\n');
-    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter'), style, reviewAfter });
+    await generateChapter({ quiet: false, regenerate: true, userText, force: true, keep: played, critique: critiqueText(critique, 'chapter'), style, reviewAfter, autoSubdiv, autoSubdivAsk: userAskText(ask, 'chapter') });
 }
 
 async function clearStory() {

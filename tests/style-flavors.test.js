@@ -171,16 +171,16 @@ test('pinAsk / pinnedStyleFlags / syncChapterPin / syncGapPin / clearPin & build
     assert.equal(runState.gapStylePin, null);
 });
 
-test('index.js 与 style.css：所有 6 类要求弹窗均接入风味开关控件且包含样式', () => {
+test('index.js 与 style.css：所有 7 类要求弹窗均接入风味开关控件且包含样式', () => {
     const css = fs.readFileSync(new URL('../style.css', import.meta.url), 'utf8');
     assert.match(css, /\.sd-style-bar\b/);
     assert.match(css, /\.sd-style-toggle\b/);
 
     const calls = INDEX_SOURCE.match(/renderStyleFlavorControls\(/g) || [];
     const binds = INDEX_SOURCE.match(/bindStyleFlavorControls\(/g) || [];
-    // 定义处各 1 次 + 6 个表单（epic / chapter / interlude / subdiv / side&thread / remainingReplan）
-    assert.equal(calls.length, 7);
-    assert.equal(binds.length, 7);
+    // 定义处各 1 次 + 7 个表单（epic / chapter / interlude / subdiv / autoSubdiv / side&thread / remainingReplan）
+    assert.equal(calls.length, 8);
+    assert.equal(binds.length, 8);
     for (const task of ['epic', 'chapter', 'interlude', 'subdiv']) {
         assert.ok(INDEX_SOURCE.includes(`bindStyleFlavorControls(body, '${task}')`));
     }

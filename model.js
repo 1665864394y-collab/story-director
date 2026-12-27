@@ -2907,10 +2907,11 @@ export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
   };
   const title = pick('标题');
   const plan = pick('分析');
-  // 去掉「标题: / 分析:」那几行再拆编号条（留着它们 splitBeats 也可能当成一条）
+  // 去掉「拍号 / 标题 / 分析 / 段」那几行再拆编号条（留着它们 splitBeats 也可能当成一条）
   const body = text
     .split('\n')
-    .filter((line) => !/^\s*(?:标题|分析|段)\s*[:：]/.test(line))
+    .filter((line) => !/^\s*(?:拍号|对应拍号|所属拍|拍|标题|分析|段)\s*[:：]/.test(line)
+      && !/^\s*第\s*\d+\s*拍\s*$/.test(line))
     .join('\n');
   const cap = Math.max(1, Math.min(8, Math.round(toNumber(limit, 6))));
   const items = splitBeats(body).slice(0, cap);
@@ -2922,6 +2923,53 @@ export function subdivFromBlock(block, { beat = 1, limit = 6 } = {}) {
     [SD.items]: items,
     [SD.current]: 1,
   };
+}
+
+/**
+ * 解析批量自动细拍回复中的多个 `<StorySubBeats>` 区块。
+ * 每个区块通过 `拍号: N`（也兼容 `拍: N` / `第 N 拍`）指明归属拍号，
+ * 由模型自主决定哪些拍需要细拍、各拆成几段（默认上限 6 段，不受全局 subdivCount 压死）。
+ * 若模型显式输出 `无需细分:`（或 `无需细拍:`）且无有效拍块，返回 `{ entries: {}, skipped: true, reason }`。
+ */
+export function subdivBatchFromRaw(raw, { minBeat = 1, maxBeat = 8, maxItemsPerBeat = 6 } = {}) {
+  const blocks = parseBlocks(raw, 'StorySubBeats');
+  const lo = Math.max(1, Math.round(toNumber(minBeat, 1)));
+  const hi = Math.max(lo, Math.round(toNumber(maxBeat, 8)));
+  const cap = Math.max(1, Math.min(8, Math.round(toNumber(maxItemsPerBeat, 6))));
+  const entries = {};
+  let skipped = false;
+  let reason = '';
+  for (const block of blocks) {
+    const text = String(block ?? '').replace(/\r/g, '').trim();
+    if (!text) continue;
+    const skipMatch = text.match(/^\s*(?:无需细分|无需细拍|不需细分|跳过细分)\s*[:：]?\s*(.*)$/m);
+    if (skipMatch && !/^\s*(?:拍号|拍)\s*[:：]/m.test(text)) {
+      skipped = true;
+      reason = String(skipMatch[1] || '').trim();
+      continue;
+    }
+    const beatLine = text.match(/^\s*(?:拍号|对应拍号|所属拍|拍)\s*[:：]\s*(.+)$/m);
+    let beatNo = 0;
+    if (beatLine) {
+      const m = String(beatLine[1]).match(/(\d+)/);
+      if (m) beatNo = Math.round(toNumber(m[1], 0));
+    } else {
+      const headMatch = text.match(/^\s*第\s*(\d+)\s*拍/m);
+      if (headMatch) beatNo = Math.round(toNumber(headMatch[1], 0));
+    }
+    if (!beatNo || beatNo < lo || beatNo > hi) continue;
+    const parsed = subdivFromBlock(text, { beat: beatNo, limit: cap });
+    if (!parsed || !Array.isArray(parsed[SD.items]) || !parsed[SD.items].length) continue;
+    entries[beatNo] = {
+      beat: beatNo,
+      title: parsed[SD.title] || '',
+      plan: parsed[SD.plan] || '',
+      items: parsed[SD.items],
+      current: 1,
+    };
+  }
+  const count = Object.keys(entries).length;
+  return { entries, count, skipped: count === 0 && skipped, reason, blockCount: blocks.length };
 }
 
 /**
